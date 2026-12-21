@@ -12,7 +12,6 @@ import {
   Settings,
   Lock,
 } from "lucide-react";
-import { useTheme } from "../providers/ThemeProvider";
 import { useChatStore } from "../../store/useChatStore";
 
 interface ChatSidebarProps {
@@ -36,7 +35,6 @@ function formatTimestamp(timestamp: number): string {
 }
 
 export default function ChatSidebar({ onOpenChat, onOpenGuide }: ChatSidebarProps) {
-  const { theme } = useTheme();
   const {
     chats,
     activeChatId,
@@ -71,27 +69,24 @@ export default function ChatSidebar({ onOpenChat, onOpenGuide }: ChatSidebarProp
     );
   }, [regularChats, searchQuery]);
 
-  const isLight = theme === "light";
-  const sidebarWidth = isLight ? "w-[320px]" : "w-[310px]";
-  const sidebarBg = isLight ? "bg-white" : "bg-[#0A0D14]";
-  const sidebarBorder = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const elevatedBg = isLight ? "bg-[#F8F9FB]" : "bg-[#121824]";
-  const inputBg = isLight ? "bg-[#F8F9FB]" : "bg-[#121824]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-[#6B7280]";
-  const placeholderText = isLight ? "placeholder:text-[#9CA3AF]" : "placeholder:text-[#6B7280]";
-  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#E6F4F2]" : "bg-[#10B981]/12";
-  const accentBorder = isLight ? "border-[#0F766E]/25" : "border-[#10B981]/30";
-  const hoverBg = isLight ? "hover:bg-[#F8F9FB]" : "hover:bg-white/[0.04]";
-  const activeBg = isLight ? "bg-[#E6F4F2]" : "bg-[#10B981]/10";
-  const actionBtnClass = isLight
-    ? "border-[#E5E7EB] bg-[#F8F9FB] text-[#111827] hover:bg-[#E5E7EB]/60"
-    : "border-white/[0.08] bg-[#121824] text-[#F3F4F6] hover:bg-[#161E2C] hover:border-[#10B981]/30";
-  const acceptBtnClass = isLight
-    ? "bg-[#0F766E] text-white hover:bg-[#0D6560]"
-    : "bg-[#10B981] text-[#080C14] hover:bg-[#34D399]";
+  const sidebarWidth = "w-[320px]";
+  const sidebarBg = "bg-[var(--sidebar)]";
+  const sidebarBorder = "border-[var(--border)]";
+  const elevatedBg = "bg-[var(--surface)]";
+  const inputBg = "bg-[var(--surface)]";
+  const textPrimary = "text-[var(--text-primary)]";
+  const textSecondary = "text-[var(--text-secondary)]";
+  const textMuted = "text-[var(--text-muted)]";
+  const placeholderText = "placeholder:text-[var(--text-secondary)]";
+  const accent = "text-[var(--accent)]";
+  const accentBg = "bg-[var(--selected)]";
+  const accentBorder = "border-[var(--bubble-out-border)]";
+  const hoverBg = "hover:bg-[var(--hover)]";
+  const activeBg = "bg-[var(--selected)]";
+  const actionBtnClass =
+    "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-primary)] hover:bg-[var(--hover)]";
+  const acceptBtnClass =
+    "bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)]";
 
   const showStandby = activeChatId === null && !guideActive;
 
@@ -184,7 +179,7 @@ export default function ChatSidebar({ onOpenChat, onOpenGuide }: ChatSidebarProp
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search or start new chat"
             aria-label="Search or start new chat"
-            className={`w-full pl-10 pr-4 py-2 rounded-lg border ${sidebarBorder} ${inputBg} text-sm ${textPrimary} ${placeholderText} outline-none focus:border-[#10B981] focus:ring-1 focus:ring-[#10B981] transition-colors`}
+            className={`w-full pl-10 pr-4 py-2 rounded-lg border border-[var(--border-strong)] ${inputBg} text-sm ${textPrimary} ${placeholderText} outline-none focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)] transition-colors`}
           />
         </div>
       </div>
@@ -252,9 +247,9 @@ export default function ChatSidebar({ onOpenChat, onOpenGuide }: ChatSidebarProp
                   type="button"
                   aria-pressed={isActive}
                   onClick={() => setActiveChat(chat.id)}
-                  className={`flex w-full flex-col gap-1 border-b border-l-2 ${sidebarBorder} px-4 py-3 text-left transition-colors ${
+                  className={`flex w-full flex-col gap-1 border-b border-b-[var(--border)] border-l-2 px-4 py-3 text-left transition-colors ${
                     isActive
-                      ? `${isLight ? "border-l-[#0F766E]" : "border-l-[#10B981]"} ${activeBg} ${textPrimary}`
+                      ? `border-l-[var(--accent)] ${activeBg} ${textPrimary}`
                       : `border-l-transparent ${textSecondary} ${hoverBg}`
                   }`}
                 >
@@ -272,17 +267,13 @@ export default function ChatSidebar({ onOpenChat, onOpenGuide }: ChatSidebarProp
                             .toUpperCase()}
                         </div>
                         {chat.kind === "direct" && (
-                          <span
-                            className={`absolute bottom-0 right-0 h-3 w-3 rounded-full bg-[#10B981] border-2 ${
-                              isLight ? "border-white" : "border-[#0A0D14]"
-                            }`}
-                          />
+                          <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-[var(--accent)] border-2 border-[var(--sidebar)]" />
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span
-                            className={`truncate text-sm font-medium ${isActive ? textPrimary : textSecondary}`}
+                            className={`truncate text-sm font-medium ${isActive ? textPrimary : "text-[var(--text-body)]"}`}
                           >
                             {chat.alias}
                           </span>

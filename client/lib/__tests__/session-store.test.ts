@@ -63,7 +63,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  useVaultStore.getState().lockVault();
+  useVaultStore.getState().clearMemoryKeys();
   useSessionStore.getState().hydrateFromVault();
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -116,14 +116,14 @@ describe("useSessionStore", () => {
     }
   });
 
-  it("hydrateFromVault copies unlocked vault identity keys and lockVault() zeroes and clears them", async () => {
+  it("hydrateFromVault copies unlocked vault identity keys and clearMemoryKeys() zeroes and clears them", async () => {
     const identity = await generateIdentity();
     const expectedEncPriv = identity.encryptionPrivateKey.slice();
     const expectedSigPriv = identity.signingPrivateKey.slice();
     const expectedEncPub = identity.encryptionPublicKey.slice();
     const expectedSigPub = identity.signingPublicKey.slice();
 
-    useVaultStore.setState({ isUnlocked: true, identity });
+    useVaultStore.setState({ isReady: true, identity });
     useSessionStore.getState().hydrateFromVault();
 
     const hydrated = useSessionStore.getState();
@@ -152,7 +152,7 @@ describe("useSessionStore", () => {
     expect(exported.sessionId).toBe(hydrated.sessionId);
 
     // Lock the vault: both vault keys and session store keys must be zeroed and cleared.
-    useVaultStore.getState().lockVault();
+    useVaultStore.getState().clearMemoryKeys();
 
     const locked = useSessionStore.getState();
     expect(locked.sessionEncryptionKey).toBeNull();
@@ -177,7 +177,7 @@ describe("useSessionStore", () => {
     expect(encPrivRef).not.toBeNull();
     expect(sigPrivRef).not.toBeNull();
 
-    useVaultStore.setState({ isUnlocked: false, identity: null });
+    useVaultStore.setState({ isReady: false, identity: null });
     useSessionStore.getState().hydrateFromVault();
 
     const after = useSessionStore.getState();
@@ -228,7 +228,7 @@ describe("useSessionStore", () => {
     const expectedEncPub = identity.encryptionPublicKey.slice();
     const expectedSigPub = identity.signingPublicKey.slice();
 
-    useVaultStore.setState({ isUnlocked: true, identity });
+    useVaultStore.setState({ isReady: true, identity });
     await useSessionStore.getState().initializeSessionKeys();
 
     const state = useSessionStore.getState();

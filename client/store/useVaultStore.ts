@@ -9,73 +9,38 @@ import {
 } from "../lib/crypto";
 import {
   clearDEKMemory,
-  createDEKVault,
   findEncryptedRowsByScope,
   getOrCreateSeamlessDEK,
-  setDEKLock,
   storeEncryptedRow,
-  unlockDEKWithPin,
-  unlockDEKWithRecovery,
 } from "../lib/dek";
 import {
-  decryptIdentityWithVaultKey,
-  database,
   getOrCreateDeviceIdentity,
   registerVaultWipeCleanup,
   saveIdentityWithVaultKey,
-  type VaultRecord,
 } from "../lib/vault";
 import {
   validateVaultProfile,
   type VaultProfile,
 } from "../lib/onboarding";
 
-const LOCK_MINUTES_KEY = "UQZERA.lock.autoLockMinutes";
-const LOCK_BACKGROUND_KEY = "UQZERA.lock.onBackground";
 const PROFILE_TABLE = "vaultProfile";
 const PROFILE_ID = "primary";
 
-interface LockPreferences {
-  autoLockMinutes: 0 | 15 | 30;
-  lockOnBackground: boolean;
-}
-
-interface VaultState extends LockPreferences {
-  isUnlocked: boolean;
-  vaultExists: boolean;
-  sessionRestored: boolean;
-  sessionRestoreError: string | null;
+interface VaultState {
+  isReady: boolean;
+  initError: string | null;
   vaultKey: Uint8Array | null;
   identity: IdentityKeys | null;
   profile: VaultProfile | null;
   initializeVault: () => Promise<void>;
-  createVault: (_pin: string, _recoveryPhrase: string, _profile: VaultProfile) => Promise<void>;
-  unlockVault: (_pin: string) => Promise<void>;
-  unlockWithRecoveryPhrase: (_phrase: string, _newLock: string) => Promise<void>;
   setProfile: (_profile: VaultProfile) => Promise<void>;
-  setLockPreferences: (_preferences: LockPreferences) => void;
-  lockVault: () => void;
   clearMemoryKeys: () => void;
   exportIdentity: () => Promise<string>;
   importIdentity: (_json: string) => Promise<void>;
 }
 
-let unlockGeneration = 0;
+let keyGeneration = 0;
 const memoryKeyCleanups = new Set<() => void>();
-
-function readLockPreferences(): LockPreferences {
-  if (typeof window === "undefined") {
-    return { autoLockMinutes: 0, lockOnBackground: true };
-  }
-  const savedMinutes = Number(window.localStorage.getItem(LOCK_MINUTES_KEY) ?? "0");
-  const autoLockMinutes: LockPreferences["autoLockMinutes"] =
-    savedMinutes === 15 || savedMinutes === 30 ? savedMinutes : 0;
-  const savedBackground = window.localStorage.getItem(LOCK_BACKGROUND_KEY);
-  return {
-    autoLockMinutes,
-    lockOnBackground: savedBackground === null || savedBackground === "true",
-  };
-}
 
 function zeroIdentity(identity: IdentityKeys | null | undefined): void {
   if (!identity) return;
@@ -145,7 +110,7 @@ function decodeIdentity(
     crypto.crypto_box_SECRETKEYBYTES,
   ];
   if (plaintext.length !== lengths.reduce((total, length) => total + length, 0)) {
-    throw new Error("The encrypted vault contains invalid identity data.");
+    throw new Error("The device store contains invalid identity data.");
   }
 
   let offset = 0;
@@ -159,18 +124,6 @@ function decodeIdentity(
     signingPrivateKey: keys[1],
     encryptionPublicKey: keys[2],
     encryptionPrivateKey: keys[3],
-  };
-}
-
-async function createIdentity(): Promise<IdentityKeys> {
-  const sodium = await initCrypto();
-  const signing = sodium.crypto_sign_keypair();
-  const encryption = sodium.crypto_box_keypair();
-  return {
-    signingPublicKey: signing.publicKey,
-    signingPrivateKey: signing.privateKey,
-    encryptionPublicKey: encryption.publicKey,
-    encryptionPrivateKey: encryption.privateKey,
   };
 }
 
@@ -192,7 +145,7 @@ async function readProfile(dek: Uint8Array): Promise<VaultProfile | null> {
       !("bio" in profile) ||
       typeof profile.bio !== "string"
     ) {
-      throw new Error("The encrypted vault profile is invalid.");
+      throw new Error("The local device profile is invalid.");
     }
     return { name: profile.name, bio: profile.bio };
   } finally {
@@ -221,74 +174,22 @@ async function persistProfile(dek: Uint8Array, profile: VaultProfile): Promise<v
   }
 }
 
-async function restoreUnlockedVault(
-  dek: Uint8Array,
-  request: number,
-): Promise<void> {
-  const record: VaultRecord | undefined = await database.vault.get("primary");
-  if (!record) throw new Error("The encrypted device identity is missing.");
-  const identity = await decryptIdentityWithVaultKey(record, dek);
-  let profile: VaultProfile | null;
-  try {
-    profile = await readProfile(dek);
-  } catch (error) {
-    zeroIdentity(identity);
-    throw error;
-  }
-  if (request !== unlockGeneration) {
-    dek.fill(0);
-    zeroIdentity(identity);
-    return;
-  }
-  const previous = useVaultStore.getState();
-  if (previous.vaultKey && previous.vaultKey !== dek) {
-    previous.vaultKey.fill(0);
-  }
-  if (previous.identity && previous.identity !== identity) {
-    zeroIdentity(previous.identity);
-  }
-  useVaultStore.setState({
-    isUnlocked: true,
-    vaultExists: true,
-    sessionRestored: true,
-    sessionRestoreError: null,
-    vaultKey: dek,
-    identity,
-    profile,
-  });
-}
-
-async function unlockWithPin(pin: string): Promise<void> {
-  const request = ++unlockGeneration;
-  const dek = await unlockDEKWithPin(pin);
-  try {
-    await restoreUnlockedVault(dek, request);
-  } catch (error) {
-    dek.fill(0);
-    throw error;
-  }
-}
-
 let initializePromise: Promise<void> | null = null;
 
 export const useVaultStore = create<VaultState>((set, get) => ({
-  ...readLockPreferences(),
-  isUnlocked: false,
-  vaultExists: false,
-  sessionRestored: false,
-  sessionRestoreError: null,
+  isReady: false,
+  initError: null,
   vaultKey: null,
   identity: null,
   profile: null,
   initializeVault: async () => {
     if (typeof window === "undefined") return;
-    if (get().isUnlocked && get().identity && get().vaultKey) return;
+    if (get().isReady && get().identity && get().vaultKey) return;
     if (initializePromise) return initializePromise;
 
-    const request = ++unlockGeneration;
+    const request = ++keyGeneration;
     initializePromise = (async () => {
       try {
-        const preferences = readLockPreferences();
         const dek = await getOrCreateSeamlessDEK();
         let identity: IdentityKeys;
         let profile: VaultProfile | null = null;
@@ -303,7 +204,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           dek.fill(0);
           throw error;
         }
-        if (request !== unlockGeneration) {
+        if (request !== keyGeneration) {
           dek.fill(0);
           zeroIdentity(identity);
           return;
@@ -316,20 +217,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           zeroIdentity(previous.identity);
         }
         set({
-          ...preferences,
-          isUnlocked: true,
-          vaultExists: true,
-          sessionRestored: true,
-          sessionRestoreError: null,
+          isReady: true,
+          initError: null,
           vaultKey: dek,
           identity,
           profile,
         });
       } catch (error) {
-        if (request === unlockGeneration) {
+        if (request === keyGeneration) {
           set({
-            sessionRestored: true,
-            sessionRestoreError:
+            isReady: false,
+            initError:
               error instanceof Error ? error.message : "Could not initialize device keys.",
           });
         }
@@ -341,125 +239,44 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
     return initializePromise;
   },
-  createVault: async (pin, recoveryPhrase, profile) => {
-    const validationError = validateVaultProfile(profile);
-    if (validationError) throw new Error(validationError);
-    const request = ++unlockGeneration;
-    const dek = await createDEKVault(pin, recoveryPhrase);
-    let identity: IdentityKeys | undefined;
-    try {
-      identity = await createIdentity();
-      await saveIdentityWithVaultKey(identity, dek);
-      await persistProfile(dek, profile);
-      if (request !== unlockGeneration) {
-        dek.fill(0);
-        zeroIdentity(identity);
-        set({ vaultExists: true, sessionRestored: true });
-        return;
-      }
-      set({
-        isUnlocked: true,
-        vaultExists: true,
-        sessionRestored: true,
-        sessionRestoreError: null,
-        vaultKey: dek,
-        identity,
-        profile: { name: profile.name.trim(), bio: profile.bio },
-      });
-    } catch (error) {
-      dek.fill(0);
-      zeroIdentity(identity);
-      set({
-        isUnlocked: false,
-        vaultExists: false,
-        sessionRestored: true,
-        vaultKey: null,
-        identity: null,
-        profile: null,
-      });
-      await Promise.all([
-        database.dekVault.delete("primary"),
-        database.vault.delete("primary"),
-        database.encryptedRows
-          .filter((row) => row.table === PROFILE_TABLE)
-          .delete(),
-      ]);
-      throw error;
-    }
-  },
-  unlockVault: unlockWithPin,
-  unlockWithRecoveryPhrase: async (phrase, newLock) => {
-    const request = ++unlockGeneration;
-    const dek = await unlockDEKWithRecovery(phrase);
-    try {
-      await setDEKLock(dek, newLock);
-      await restoreUnlockedVault(dek, request);
-    } catch (error) {
-      dek.fill(0);
-      throw error;
-    }
-  },
   setProfile: async (profile) => {
-    const { vaultKey, isUnlocked } = get();
-    if (!isUnlocked || !vaultKey) throw new Error("Unlock the vault before editing your profile.");
-    const request = unlockGeneration;
+    const { vaultKey } = get();
+    if (!vaultKey) throw new Error("Device keys are still loading.");
+    const request = keyGeneration;
     const keyCopy = vaultKey.slice();
     try {
       await persistProfile(keyCopy, profile);
     } finally {
       keyCopy.fill(0);
     }
-    if (request !== unlockGeneration || !get().isUnlocked) return;
+    if (request !== keyGeneration || !get().vaultKey) return;
     set({ profile: { name: profile.name.trim(), bio: profile.bio } });
   },
-  setLockPreferences: (preferences) => {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(LOCK_MINUTES_KEY, String(preferences.autoLockMinutes));
-      window.localStorage.setItem(LOCK_BACKGROUND_KEY, String(preferences.lockOnBackground));
-    }
-    set(preferences);
-  },
-  lockVault: () => {
+  clearMemoryKeys: () => {
     // Flush any debounced SQLite write and clear in-memory DB before keys are cleared.
     void import("../lib/sqliteStore")
       .then((store) => store.closeSqliteStore())
       .catch(() => {});
-    unlockGeneration += 1;
+    keyGeneration += 1;
     clearKeys(get());
     set({
-      isUnlocked: false,
-      sessionRestored: true,
-      sessionRestoreError: null,
-      vaultKey: null,
-      identity: null,
-      profile: null,
-    });
-  },
-  clearMemoryKeys: () => {
-    void import("../lib/sqliteStore")
-      .then((store) => store.closeSqliteStore())
-      .catch(() => {});
-    unlockGeneration += 1;
-    clearKeys(get());
-    set({
-      isUnlocked: false,
-      sessionRestored: true,
-      sessionRestoreError: null,
+      isReady: false,
+      initError: null,
       vaultKey: null,
       identity: null,
       profile: null,
     });
   },
   exportIdentity: async () => {
-    const { vaultKey, identity, isUnlocked } = get();
-    if (!isUnlocked || !vaultKey || !identity) throw new Error("Unlock the vault before exporting identity.");
-    const request = unlockGeneration;
+    const { vaultKey, identity } = get();
+    if (!vaultKey || !identity) throw new Error("Device keys are still loading.");
+    const request = keyGeneration;
     const keyCopy = vaultKey.slice();
     let plaintext: Uint8Array | undefined;
     try {
       const sodium = await initCrypto();
-      if (request !== unlockGeneration || !get().isUnlocked || !get().identity) {
-        throw new Error("Vault was locked during identity export.");
+      if (request !== keyGeneration || !get().identity) {
+        throw new Error("Device keys were reset during identity export.");
       }
       plaintext = serializeIdentity(get().identity!, sodium);
       const encrypted = await encryptVaultPayload(plaintext, keyCopy);
@@ -478,8 +295,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     }
   },
   importIdentity: async (json: string) => {
-    const { vaultKey, isUnlocked } = get();
-    if (!isUnlocked || !vaultKey) throw new Error("Unlock the vault before importing identity.");
+    const { vaultKey } = get();
+    if (!vaultKey) throw new Error("Device keys are still loading.");
     let data: { version: number; identity: { nonce: number[]; ciphertext: number[] } };
     try {
       data = JSON.parse(json);
@@ -495,7 +312,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     ) {
       throw new Error("Unsupported identity file version.");
     }
-    const request = unlockGeneration;
+    const request = keyGeneration;
     const keyCopy = vaultKey.slice();
     const nonce = new Uint8Array(data.identity.nonce);
     const ciphertext = new Uint8Array(data.identity.ciphertext);
@@ -504,20 +321,20 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       const sodium = await initCrypto();
       plaintext = await decryptVaultPayload(ciphertext, nonce, keyCopy);
       const identity = decodeIdentity(plaintext, sodium);
-      if (request !== unlockGeneration || !get().isUnlocked) {
+      if (request !== keyGeneration || !get().vaultKey) {
         zeroIdentity(identity);
-        throw new Error("Vault was locked during identity import.");
+        throw new Error("Device keys were reset during identity import.");
       }
       await saveIdentityWithVaultKey(identity, keyCopy);
-      if (request !== unlockGeneration || !get().isUnlocked) {
+      if (request !== keyGeneration || !get().vaultKey) {
         zeroIdentity(identity);
-        throw new Error("Vault was locked during identity import.");
+        throw new Error("Device keys were reset during identity import.");
       }
       const previousIdentity = get().identity;
       if (previousIdentity && previousIdentity !== identity) {
         zeroIdentity(previousIdentity);
       }
-      set({ identity });
+      set({ identity, isReady: true });
     } finally {
       plaintext?.fill(0);
       keyCopy.fill(0);
@@ -526,5 +343,3 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 }));
 
 registerVaultWipeCleanup(() => useVaultStore.getState().clearMemoryKeys());
-
-export { readLockPreferences };

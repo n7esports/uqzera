@@ -19,7 +19,6 @@ import {
   type ChatState,
   type ChatSummary,
 } from "../../store/useChatStore";
-import { useSettingsStore } from "../../store/useSettingsStore";
 import { MuteChatIcon } from "../icons/outline/MuteChatIcon";
 import { SearchChatsIcon } from "../icons/outline/SearchChatsIcon";
 import { ChatBubbleIcon } from "../icons/outline/ChatBubbleIcon";
@@ -63,7 +62,6 @@ export default function ChatList({
   onOpenChat?: () => void;
   onOpenGuide?: () => void;
 }) {
-  const theme = useSettingsStore((s) => s.theme);
   const chats = useChatStore((state: ChatState) => state.chats);
   const messagesMap = useChatStore((state: ChatState) => state.messagesMap);
   const activeChatId = useChatStore((state: ChatState) => state.activeChatId);
@@ -85,20 +83,19 @@ export default function ChatList({
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressFired = useRef(false);
 
-  const isLight = theme === "light";
-  const bgSidebar = isLight ? "bg-white" : "bg-[#0A0D14]";
-  const bgInput = isLight ? "bg-[#F3F4F6]" : "bg-[#121824]";
-  const bgMenu = isLight ? "bg-white" : "bg-[#121824]";
-  const borderColor = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const dividerColor = isLight ? "bg-[#E5E7EB]" : "bg-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-[#6B7280]";
-  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#E6F4F1]" : "bg-[#10B981]/10";
-  const accentBorder = isLight ? "border-[#B2DFDB]" : "border-[#10B981]/25";
-  const hoverBg = isLight ? "hover:bg-[#F3F4F6]" : "hover:bg-white/[0.05]";
-  const unreadBg = isLight ? "bg-[#0F766E] text-white" : "bg-[#10B981] text-[#080C14]";
+  const bgSidebar = "bg-[var(--sidebar)]";
+  const bgSubtle = "bg-[var(--surface-subtle)]";
+  const bgMenu = "bg-[var(--surface)]";
+  const borderColor = "border-[var(--border)]";
+  const dividerColor = "bg-[var(--border)]";
+  const textPrimary = "text-[var(--text-primary)]";
+  const textSecondary = "text-[var(--text-secondary)]";
+  const textMuted = "text-[var(--text-muted)]";
+  const accent = "text-[var(--accent)]";
+  const accentBg = "bg-[var(--selected)]";
+  const accentBorder = "border-[var(--bubble-out-border)]";
+  const hoverBg = "hover:bg-[var(--hover)]";
+  const unreadBg = "bg-[var(--accent)] text-[var(--on-accent)]";
 
   useEffect(() => {
     if (!menuChatId && !sheetChatId) return;
@@ -243,14 +240,14 @@ export default function ChatList({
               selectChat(chat.id);
             }}
             aria-pressed={isActive}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl overflow-hidden text-left transition-colors focus:outline-none focus:ring-1 focus:ring-[#0F766E] ${
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl overflow-hidden text-left transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)] ${
               isActive ? accentBg : hoverBg
             }`}
           >
             {/* Clean Contact Avatar */}
             <span
               className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border ${
-                isActive ? `${accentBorder} ${accentBg}` : `${borderColor} ${bgInput}`
+                isActive ? `${accentBorder} ${accentBg}` : `${borderColor} ${bgSubtle}`
               }`}
             >
               {chat.alias === "Private Notes" ? (
@@ -323,8 +320,9 @@ export default function ChatList({
         {menuOpen && (
           <div
             role="menu"
+            data-menu-surface="true"
             aria-label={`${chat.alias} options`}
-            className={`absolute right-2 top-11 z-50 w-48 rounded-xl border ${borderColor} ${bgMenu} py-1.5 shadow-xl`}
+            className={`absolute right-2 top-11 z-50 w-48 rounded-xl border ${borderColor} ${bgMenu} py-1.5 shadow-[var(--shadow-menu)] ${textPrimary}`}
           >
             <button
               type="button"
@@ -384,14 +382,14 @@ export default function ChatList({
                 type="button"
                 role="menuitem"
                 onClick={() => setConfirmDeleteId(chat.id)}
-                className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-red-500 ${hoverBg} transition-colors`}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)] transition-colors"
               >
                 <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>Delete chat</span>
               </button>
             ) : (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
-                <span className="text-[11px] font-medium text-red-500">Delete?</span>
+                <span className="text-[11px] font-medium text-[var(--danger)]">Delete?</span>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -408,7 +406,7 @@ export default function ChatList({
                         setConfirmDeleteId(null);
                       });
                     }}
-                    className="rounded bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-500 hover:bg-red-500/25"
+                    className="rounded bg-[var(--danger-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--danger)] hover:opacity-90"
                   >
                     <Check className="h-3 w-3 inline mr-0.5" aria-hidden="true" />
                     Yes
@@ -433,7 +431,7 @@ export default function ChatList({
         {/* Clean Search bar (no extra + buttons) */}
         <div className="shrink-0 px-1.5 pt-3 pb-1.5">
           <div
-            className={`flex items-center gap-2.5 ${bgInput} border ${borderColor} rounded-full px-3.5 py-1.5 focus-within:border-[#0F766E] transition-colors`}
+            className="flex items-center gap-2.5 bg-[var(--surface)] border border-[var(--border-strong)] rounded-full px-3.5 py-1.5 focus-within:border-[var(--accent)] transition-colors"
           >
             <SearchChatsIcon width={16} height={16} className={`${textSecondary} flex-shrink-0`} />
             <input
@@ -442,7 +440,7 @@ export default function ChatList({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search or start new chat"
               aria-label="Search or start new chat"
-              className={`bg-transparent ${textPrimary} text-sm outline-none border-none ring-0 focus:outline-none focus:ring-0 w-full placeholder:text-[#6B7280]`}
+              className={`bg-transparent ${textPrimary} text-sm outline-none border-none ring-0 focus:outline-none focus:ring-0 w-full placeholder:text-[var(--text-secondary)]`}
             />
           </div>
         </div>
@@ -462,7 +460,7 @@ export default function ChatList({
         {regularChats.length === 0 && pinnedChats.length === 0 && (
           <div className="flex flex-1 -translate-y-6 flex-col items-center justify-center gap-3 py-12">
             <MessageCircle className={`h-9 w-9 ${accent} opacity-70`} strokeWidth={1.6} aria-hidden="true" />
-            <p className={`text-sm font-medium ${textMuted}`}>No conversations found</p>
+            <p className={`text-sm font-medium ${textSecondary}`}>No conversations found</p>
           </div>
         )}
 
@@ -489,12 +487,13 @@ export default function ChatList({
       {/* Mobile Long-Press Sheet */}
       {sheetChatId && (
         <div className="fixed inset-0 z-50 md:hidden" onClick={() => setSheetChatId(null)}>
-          <div className="absolute inset-0 bg-black/50" />
+          <div className="absolute inset-0 bg-[var(--overlay-scrim)]" />
           <div
-            className={`absolute bottom-0 left-0 right-0 rounded-t-2xl border-t ${borderColor} ${bgMenu} p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]`}
+            data-menu-surface="true"
+            className={`absolute bottom-0 left-0 right-0 rounded-t-2xl border-t ${borderColor} ${bgMenu} p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[var(--shadow-menu)] ${textPrimary}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-current opacity-20" />
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]" />
             {(() => {
               const chat = [...activeChats, ...archivedChats].find((c) => c.id === sheetChatId);
               if (!chat) return null;
@@ -550,7 +549,7 @@ export default function ChatList({
                         void deleteChat(chat.id);
                         setSheetChatId(null);
                       }}
-                      className={`rounded-lg px-3 py-2 text-left text-sm text-red-500 ${hoverBg}`}
+                      className="rounded-lg px-3 py-2 text-left text-sm text-[var(--danger)] hover:bg-[var(--danger-bg)]"
                     >
                       Delete chat
                     </button>

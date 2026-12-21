@@ -18,7 +18,7 @@ interface ChatMenuProps {
 }
 
 const ITEM_CLASS =
-  "flex w-full items-center px-4 py-2.5 text-left text-sm text-[#F3F4F6] hover:bg-white/[0.06] transition-colors";
+  "flex w-full items-center px-4 py-2.5 text-left text-sm text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors";
 
 export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: ChatMenuProps) {
   const [open, setOpen] = useState(false);
@@ -160,7 +160,7 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
         aria-label={`Chat options for ${chat.alias}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#F3F4F6] transition-colors"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)] transition-colors"
         onClick={() => (open ? closeMenu() : openMenu())}
         onContextMenu={openAtCursor}
       >
@@ -170,13 +170,14 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
       {open && (
         <div
           role="menu"
+          data-menu-surface="true"
           aria-label={`Chat options for ${chat.alias}`}
           style={{
             top: menuPos ? `${menuPos.y}px` : "60px",
             left: menuPos ? `${menuPos.x}px` : undefined,
             right: menuPos ? undefined : "16px",
           }}
-          className="fixed z-[9999] flex w-[220px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#121824] py-2 shadow-xl"
+          className="fixed z-[9999] flex w-[220px] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2 shadow-[var(--shadow-menu)] text-[var(--text-primary)]"
         >
           <button type="button" role="menuitem" className={ITEM_CLASS} onClick={() => void togglePinned()}>
             {chat.pinned ? "Unpin chat" : "Pin chat"}
@@ -194,8 +195,8 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
             Contact info
           </button>
 
-          <div className="my-1 border-t border-white/[0.08] px-4 py-2.5">
-            <p className="pb-1.5 text-xs text-[#9CA3AF]">Disappearing messages</p>
+          <div className="my-1 border-t border-[var(--border)] px-4 py-2.5">
+            <p className="pb-1.5 text-xs text-[var(--text-secondary)]">Disappearing messages</p>
             <input
               type="range"
               min="0"
@@ -203,10 +204,10 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
               step="1"
               value={chat.disappearingMs ? chat.disappearingMs / 3600000 : 0}
               onChange={(e) => void chooseTimer(Number(e.target.value) * 3600000)}
-              className="w-full accent-[#10B981]"
+              className="w-full accent-[var(--accent)]"
               aria-label="Disappearing messages timer"
             />
-            <div className="flex justify-between font-mono text-[10px] text-[#6B7280]">
+            <div className="flex justify-between font-mono text-[10px] text-[var(--text-muted)]">
               <span>Off</span>
               <span>24h</span>
             </div>
@@ -218,7 +219,7 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
           <button
             type="button"
             role="menuitem"
-            className="flex w-full items-center px-4 py-2.5 text-left text-sm text-red-400 hover:bg-white/[0.06] transition-colors"
+            className="flex w-full items-center px-4 py-2.5 text-left text-sm text-[var(--danger)] hover:bg-[var(--danger-bg)] transition-colors"
             onClick={() => void confirmDelete()}
           >
             Delete chat
@@ -227,19 +228,22 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
       )}
 
       {showContactInfo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-white/[0.08] bg-[#121824] p-5 shadow-xl">
-            <p className="text-sm font-semibold text-[#F3F4F6] mb-3">Contact info</p>
-            <p className="text-xs text-[#9CA3AF] mb-1">
-              Alias: <span className="text-[#F3F4F6]">{chat.alias}</span>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-scrim)] p-4">
+          <div
+            data-menu-surface="true"
+            className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]"
+          >
+            <p className="text-sm font-semibold text-[var(--text-primary)] mb-3">Contact info</p>
+            <p className="text-xs text-[var(--text-secondary)] mb-1">
+              Alias: <span className="text-[var(--text-primary)]">{chat.alias}</span>
             </p>
-            <p className="text-xs text-[#9CA3AF] mb-4">
-              ID: <span className="font-mono text-[#10B981]">{chat.id.slice(0, 12)}…</span>
+            <p className="text-xs text-[var(--text-secondary)] mb-4">
+              ID: <span className="font-mono text-[var(--accent)]">{chat.id.slice(0, 12)}…</span>
             </p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                className="rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-semibold text-[#080C14] hover:bg-[#34D399] transition-colors"
+                className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-colors"
                 onClick={() => {
                   void navigator.clipboard.writeText(chat.id.slice(0, 12));
                   setShowContactInfo(false);
@@ -249,7 +253,7 @@ export default function ChatMenu({ chatId, onClose, onCloseChat, buttonRef }: Ch
               </button>
               <button
                 type="button"
-                className="rounded-lg border border-white/[0.08] bg-[#0A0D14] px-3 py-1.5 text-xs font-medium text-[#F3F4F6] hover:bg-white/[0.06] transition-colors"
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
                 onClick={() => setShowContactInfo(false)}
               >
                 Close

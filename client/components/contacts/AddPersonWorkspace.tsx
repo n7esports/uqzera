@@ -22,6 +22,7 @@ import { useChatStore } from "../../store/useChatStore";
 import { useVaultStore } from "../../store/useVaultStore";
 import { decodeBytes, encodeBytes } from "../../lib/protocol";
 import { parseShareKey } from "../../lib/contracts/shareKey";
+import { buildShareId } from "../../lib/shareId";
 import BoxQRCode from "../icons/BoxQRCode";
 
 export type AddPersonMode =
@@ -61,13 +62,15 @@ export default function AddPersonWorkspace({
   const setActiveChat = useChatStore((s) => s.setActiveChat);
   const showToast = useChatStore((s) => s.showToast);
   const identity = useVaultStore((s) => s.identity);
+  const initializeVault = useVaultStore((s) => s.initializeVault);
 
-  const myShareId = useMemo(() => {
-    if (!identity) return "";
-    return `uqz1.${[...identity.encryptionPublicKey, ...identity.signingPublicKey]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("")}`;
-  }, [identity]);
+  useEffect(() => {
+    if (!identity) {
+      void initializeVault().catch(() => {});
+    }
+  }, [identity, initializeVault]);
+
+  const myShareId = useMemo(() => buildShareId(identity), [identity]);
 
   const [mode, setMode] = useState<AddPersonMode>(initialMode);
   const [searchOrPaste, setSearchOrPaste] = useState("");
@@ -334,8 +337,19 @@ export default function AddPersonWorkspace({
       }
     }
 
+    let currentIdentity = identity;
+    if (!currentIdentity) {
+      try {
+        await initializeVault();
+        currentIdentity = useVaultStore.getState().identity;
+      } catch {
+        setFormError("Could not initialize local device keys. Please retry.");
+        return;
+      }
+    }
+
     const recipientPubKey = encodeBytes(publicKey);
-    const myEncPubKey = identity ? encodeBytes(identity.encryptionPublicKey) : "";
+    const myEncPubKey = currentIdentity ? encodeBytes(currentIdentity.encryptionPublicKey) : "";
     if (myEncPubKey && recipientPubKey === myEncPubKey) {
       setFormError("You cannot add your own identity as a contact.");
       return;
@@ -370,13 +384,16 @@ export default function AddPersonWorkspace({
     } finally {
       setSaving(false);
     }
-  }, [nicknameInput, shareIdInput, myShareId, identity, chats, addContact, showToast]);
+  }, [nicknameInput, shareIdInput, myShareId, identity, initializeVault, chats, addContact, showToast]);
 
   const handleJumpToChat = useCallback(
     (chatId: string) => {
       setActiveChat(chatId);
-      onJumpToChat?.(chatId);
-      onClose?.();
+      if (onJumpToChat) {
+        onJumpToChat(chatId);
+      } else {
+        onClose?.();
+      }
     },
     [setActiveChat, onJumpToChat, onClose],
   );
@@ -460,7 +477,15 @@ export default function AddPersonWorkspace({
     sublabel: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
+    testId?: string;
   }> = [
+    {
+      id: "add",
+      label: "Paste Share ID",
+      sublabel: "Add by uqz1. ID or key",
+      icon: UserPlus,
+      testId: "add-person-paste-row",
+    },
     {
       id: "scan",
       label: "Scan QR code",
@@ -478,6 +503,7 @@ export default function AddPersonWorkspace({
       label: "My Share ID",
       sublabel: "Copy or show QR code",
       icon: QrCode,
+      testId: "add-person-myid-row",
     },
     {
       id: "pending",
@@ -493,10 +519,10 @@ export default function AddPersonWorkspace({
   return (
     <section
       aria-label="Add Person"
-      className="flex h-full min-h-0 w-full flex-1 flex-col md:flex-row bg-[var(--bg-app)] text-[var(--text-primary)]"
+      className="flex h-full min-h-0 w-full flex-1 flex-col md:flex-row bg-[var(--canvas)] text-[var(--text-primary)]"
     >
       {/* Left Pane: Wordmark, Search/Paste, Green Outline Heading, Inline Rows */}
-      <aside className="flex w-full md:w-[320px] lg:w-[360px] shrink-0 flex-col border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg-sidebar)]">
+      <aside className="flex w-full md:w-[320px] lg:w-[360px] shrink-0 flex-col border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--sidebar)]">
         <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
           <div className="font-mono text-base font-bold tracking-[0.18em] text-[var(--text-primary)] select-none">
             UQ<span className="text-[var(--accent)]">Z</span>ERA
@@ -506,7 +532,7 @@ export default function AddPersonWorkspace({
               type="button"
               onClick={onClose}
               aria-label="Close Add Person"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -523,7 +549,7 @@ export default function AddPersonWorkspace({
               onChange={(e) => handleSearchOrPasteChange(e.target.value)}
               placeholder="Paste Share ID or search"
               aria-label="Paste Share ID or search"
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] py-2.5 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)]"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] py-2.5 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)]"
             />
           </div>
 
@@ -538,7 +564,7 @@ export default function AddPersonWorkspace({
                   key={chat.id}
                   type="button"
                   onClick={() => handleJumpToChat(chat.id)}
-                  className="flex w-full items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2.5 text-left transition-colors hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left transition-colors hover:border-[var(--accent)] hover:bg-[var(--hover)]"
                 >
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-[var(--text-primary)]">
@@ -558,7 +584,7 @@ export default function AddPersonWorkspace({
           )}
 
           {/* Green outline Add Person heading */}
-          <div className="flex items-center justify-between rounded-xl border border-[var(--accent)] bg-[var(--accent-subtle)] px-3.5 py-2.5">
+          <div className="flex items-center justify-between rounded-xl border border-[var(--accent)] bg-[var(--selected)] px-3.5 py-2.5">
             <div className="flex items-center gap-2">
               <UserPlus className="h-4 w-4 text-[var(--accent)]" />
               <h1 className="text-sm font-semibold tracking-tight text-[var(--accent)]">
@@ -567,6 +593,7 @@ export default function AddPersonWorkspace({
             </div>
             <button
               type="button"
+              data-testid="add-person-paste-cta"
               onClick={() => {
                 setFormError(null);
                 setAddedChat(null);
@@ -574,7 +601,7 @@ export default function AddPersonWorkspace({
               }}
               className="text-xs font-medium text-[var(--accent)] hover:underline"
             >
-              Paste ID
+              Add Contact
             </button>
           </div>
 
@@ -587,6 +614,7 @@ export default function AddPersonWorkspace({
                 <button
                   key={row.id}
                   type="button"
+                  data-testid={row.testId}
                   onClick={() => {
                     setMode(row.id);
                     setFormError(null);
@@ -594,15 +622,15 @@ export default function AddPersonWorkspace({
                   }}
                   className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors ${
                     active
-                      ? "border-[var(--accent)] bg-[var(--bg-selected)] text-[var(--text-primary)]"
-                      : "border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      ? "border-[var(--accent)] bg-[var(--selected)] text-[var(--text-primary)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] hover:bg-[var(--hover)]"
                   }`}
                 >
                   <div
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
                       active
-                        ? "border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--accent)]"
-                        : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-secondary)]"
+                        ? "border-[var(--accent)] bg-[var(--selected)] text-[var(--accent)]"
+                        : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
                     }`}
                   >
                     <Icon className="h-4 w-4" />
@@ -611,7 +639,7 @@ export default function AddPersonWorkspace({
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium">{row.label}</span>
                       {row.badge !== undefined && (
-                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-inverse)]">
+                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--on-accent)]">
                           {row.badge}
                         </span>
                       )}
@@ -628,12 +656,12 @@ export default function AddPersonWorkspace({
       </aside>
 
       {/* Right Canvas */}
-      <main className="flex flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar bg-[var(--bg-app)] p-6">
+      <main className="flex flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar bg-[var(--canvas)] p-6">
         <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center">
           {/* Empty State with 4 compact CTAs */}
           {mode === "empty" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 text-center">
-              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--accent)]">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center">
+              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--accent)] bg-[var(--selected)] text-[var(--accent)]">
                 <UserPlus className="h-6 w-6" />
               </div>
               <h2 className="text-lg font-semibold text-[var(--text-primary)]">
@@ -648,7 +676,7 @@ export default function AddPersonWorkspace({
                 <button
                   type="button"
                   onClick={() => setMode("scan")}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--hover)]"
                 >
                   <Camera className="h-4 w-4 text-[var(--accent)]" />
                   <span>Scan QR</span>
@@ -656,7 +684,7 @@ export default function AddPersonWorkspace({
                 <button
                   type="button"
                   onClick={() => setMode("upload")}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--hover)]"
                 >
                   <Upload className="h-4 w-4 text-[var(--accent)]" />
                   <span>Upload QR</span>
@@ -664,7 +692,7 @@ export default function AddPersonWorkspace({
                 <button
                   type="button"
                   onClick={() => void handleCopyMyId()}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--hover)]"
                 >
                   {copiedId ? (
                     <Check className="h-4 w-4 text-[var(--accent)]" />
@@ -676,7 +704,7 @@ export default function AddPersonWorkspace({
                 <button
                   type="button"
                   onClick={() => setMode("verify")}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--hover)]"
                 >
                   <Shield className="h-4 w-4 text-[var(--accent)]" />
                   <span>Verify key</span>
@@ -687,7 +715,7 @@ export default function AddPersonWorkspace({
 
           {/* Scan QR Camera View */}
           {mode === "scan" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-4">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -701,7 +729,7 @@ export default function AddPersonWorkspace({
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--bg-app)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--hover)]"
                   >
                     Stop camera
                   </button>
@@ -709,14 +737,14 @@ export default function AddPersonWorkspace({
                   <button
                     type="button"
                     onClick={() => void startCamera()}
-                    className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--text-inverse)] hover:bg-[var(--accent-hover)]"
+                    className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)]"
                   >
                     Start camera
                   </button>
                 )}
               </div>
 
-              <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-app)] flex items-center justify-center">
+              <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-center">
                 <video
                   ref={videoRef}
                   playsInline
@@ -735,7 +763,7 @@ export default function AddPersonWorkspace({
               </div>
 
               {cameraError && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 text-xs text-[var(--danger)]">
+                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--danger)] bg-[var(--danger-bg)] p-3 text-xs text-[var(--danger)]">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <div className="space-y-1">
                     <p>{cameraError}</p>
@@ -754,7 +782,7 @@ export default function AddPersonWorkspace({
 
           {/* Upload QR Screenshot View */}
           {mode === "upload" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-4">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-[var(--text-primary)]">
                   Upload QR screenshot
@@ -764,7 +792,7 @@ export default function AddPersonWorkspace({
                 </p>
               </div>
 
-              <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-app)] px-6 py-10 text-center transition-colors hover:border-[var(--accent)]">
+              <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] px-6 py-10 text-center transition-colors hover:border-[var(--accent)]">
                 {decoding ? (
                   <>
                     <Loader2 className="h-7 w-7 animate-spin text-[var(--accent)]" />
@@ -797,7 +825,7 @@ export default function AddPersonWorkspace({
               </label>
 
               {uploadError && (
-                <div className="flex items-start gap-2 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 text-xs text-[var(--danger)]">
+                <div className="flex items-start gap-2 rounded-xl border border-[var(--danger)] bg-[var(--danger-bg)] p-3 text-xs text-[var(--danger)]">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{uploadError}</span>
                 </div>
@@ -807,7 +835,7 @@ export default function AddPersonWorkspace({
 
           {/* My Share ID View */}
           {mode === "myid" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-5">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-5">
               <div>
                 <h2 className="text-base font-semibold text-[var(--text-primary)]">
                   My Share ID
@@ -820,18 +848,21 @@ export default function AddPersonWorkspace({
               {myShareId ? (
                 <>
                   <div className="flex justify-center">
-                    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-app)] p-4">
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
                       <BoxQRCode payload={myShareId} size={180} />
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-2.5">
-                    <code className="flex-1 truncate font-mono text-xs text-[var(--text-primary)]">
+                  <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2.5">
+                    <code
+                      data-testid="add-person-share-id"
+                      className="flex-1 truncate font-mono text-xs text-[var(--text-primary)]"
+                    >
                       {myShareId}
                     </code>
                     <button
                       type="button"
                       onClick={() => void handleCopyMyId()}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--text-inverse)] hover:bg-[var(--accent-hover)]"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)]"
                     >
                       {copiedId ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                       {copiedId ? "Copied" : "Copy"}
@@ -839,16 +870,17 @@ export default function AddPersonWorkspace({
                   </div>
                 </>
               ) : (
-                <p className="text-sm text-[var(--text-muted)]">
-                  Identity is not unlocked yet.
-                </p>
+                <div className="flex items-center justify-center gap-2 py-4 text-sm text-[var(--text-secondary)]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" aria-hidden="true" />
+                  <span>Preparing your Share ID…</span>
+                </div>
               )}
             </div>
           )}
 
           {/* Pending Requests View */}
           {mode === "pending" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-4">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-[var(--text-primary)]">
                   Pending requests
@@ -859,7 +891,7 @@ export default function AddPersonWorkspace({
               </div>
 
               {pendingRequests.length === 0 ? (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-app)] p-6 text-center text-sm text-[var(--text-muted)]">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-6 text-center text-sm text-[var(--text-muted)]">
                   No pending contact requests.
                 </div>
               ) : (
@@ -871,7 +903,7 @@ export default function AddPersonWorkspace({
                     return (
                       <div
                         key={key}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--bg-app)] p-4 space-y-3"
+                        className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4 space-y-3"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <code className="truncate font-mono text-xs text-[var(--text-secondary)]">
@@ -897,7 +929,7 @@ export default function AddPersonWorkspace({
                               }))
                             }
                             placeholder="Nickname"
-                            className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                            className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                           />
                           <button
                             type="button"
@@ -915,7 +947,7 @@ export default function AddPersonWorkspace({
                                 setPendingBusyKey(null);
                               }
                             }}
-                            className="rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--text-inverse)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                            className="rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                           >
                             {busy ? "Saving..." : "Accept"}
                           </button>
@@ -930,7 +962,7 @@ export default function AddPersonWorkspace({
 
           {/* Direct Add / Paste uqz1.* Share ID View */}
           {mode === "add" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-4">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-[var(--text-primary)]">
                   Add Contact
@@ -941,7 +973,7 @@ export default function AddPersonWorkspace({
               </div>
 
               {addedChat ? (
-                <div className="rounded-xl border border-[var(--accent)] bg-[var(--accent-subtle)] p-4 space-y-3">
+                <div className="rounded-xl border border-[var(--accent)] bg-[var(--selected)] p-4 space-y-3">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--accent)]">
                     <Check className="h-4 w-4" />
                     <span>{addedChat.alias} added</span>
@@ -950,7 +982,7 @@ export default function AddPersonWorkspace({
                     <button
                       type="button"
                       onClick={() => handleJumpToChat(addedChat.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--text-inverse)] hover:bg-[var(--accent-hover)]"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)]"
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
                       Jump to chat
@@ -962,7 +994,7 @@ export default function AddPersonWorkspace({
                         setVerifyTargetAlias(addedChat.alias);
                         setMode("verify");
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-app)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       <Shield className="h-3.5 w-3.5 text-[var(--accent)]" />
                       Verify key
@@ -976,6 +1008,7 @@ export default function AddPersonWorkspace({
                       Contact Share ID
                     </span>
                     <input
+                      data-testid="add-person-paste-input"
                       type="text"
                       value={shareIdInput}
                       onChange={(e) => {
@@ -983,12 +1016,12 @@ export default function AddPersonWorkspace({
                         setFormError(null);
                       }}
                       placeholder="uqz1...."
-                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                     />
                   </label>
 
                   {parsedPreview?.ok && (
-                    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-app)] p-3 font-mono text-[11px] text-[var(--text-secondary)] space-y-1">
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 font-mono text-[11px] text-[var(--text-secondary)] space-y-1">
                       <div className="truncate">
                         <span className="text-[var(--accent)]">X25519:</span>{" "}
                         {parsedPreview.x25519}
@@ -1005,6 +1038,7 @@ export default function AddPersonWorkspace({
                       Nickname
                     </span>
                     <input
+                      data-testid="add-person-nickname-input"
                       type="text"
                       maxLength={40}
                       value={nicknameInput}
@@ -1013,7 +1047,7 @@ export default function AddPersonWorkspace({
                         setFormError(null);
                       }}
                       placeholder="How you know them"
-                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                     />
                   </label>
 
@@ -1022,10 +1056,11 @@ export default function AddPersonWorkspace({
                   )}
 
                   <button
+                    data-testid="add-person-save"
                     type="button"
                     disabled={saving}
                     onClick={() => void handleSaveContact()}
-                    className="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--text-inverse)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    className="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
                   >
                     {saving ? "Saving..." : "Save Contact"}
                   </button>
@@ -1036,9 +1071,9 @@ export default function AddPersonWorkspace({
 
           {/* Inline Safety-Number Verification View */}
           {mode === "verify" && (
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-4">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--accent)]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--accent)] bg-[var(--selected)] text-[var(--accent)]">
                   {verified ? <Check className="h-5 w-5" /> : <Shield className="h-5 w-5" />}
                 </div>
                 <div>
@@ -1067,7 +1102,7 @@ export default function AddPersonWorkspace({
                       setVerified(false);
                       setVerifyMismatch(false);
                     }}
-                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   >
                     {chats.map((c) => (
                       <option key={c.id} value={c.recipientPubKey}>
@@ -1078,7 +1113,7 @@ export default function AddPersonWorkspace({
                 </label>
               )}
 
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-app)] p-4">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                     Safety Number
@@ -1086,7 +1121,7 @@ export default function AddPersonWorkspace({
                   <button
                     type="button"
                     onClick={() => void handleCopyFingerprint()}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--accent)] hover:bg-[var(--hover)]"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     {copiedFp ? "Copied" : "Copy"}
@@ -1110,7 +1145,7 @@ export default function AddPersonWorkspace({
                     setVerifyMismatch(false);
                   }}
                   placeholder="Paste their safety number to compare"
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
                 />
                 {verifyMismatch && (
                   <p className="text-xs text-[var(--danger)]">
@@ -1126,7 +1161,7 @@ export default function AddPersonWorkspace({
                   type="button"
                   disabled={!theirFingerprint.trim() || !safetyNumber}
                   onClick={handleVerifySubmit}
-                  className="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--text-inverse)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  className="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   Verify
                 </button>

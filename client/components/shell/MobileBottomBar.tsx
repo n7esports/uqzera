@@ -1,9 +1,8 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { BookOpen, FileText, MessageCircle, Plus, Settings } from "lucide-react";
 import { useChatStore } from "@/store/useChatStore";
-import { useTheme } from "@/components/providers/ThemeProvider";
 
 export interface MobileBottomBarProps {
   onChatsClick?: () => void;
@@ -11,6 +10,7 @@ export interface MobileBottomBarProps {
   onAddContact?: () => void;
   onOpenGuide?: () => void;
   onOpenSettings?: () => void;
+  addPersonActive?: boolean;
   guideActive?: boolean;
   hidden?: boolean;
 }
@@ -21,54 +21,61 @@ export default function MobileBottomBar({
   onAddContact,
   onOpenGuide,
   onOpenSettings,
+  addPersonActive = false,
   guideActive: guideActiveProp,
   hidden = false,
 }: MobileBottomBarProps) {
   const router = useRouter();
-  const { theme } = useTheme();
-  const isLight = theme === "light";
-  const activeChatId = useChatStore((state) => state.activeChatId);
-  const chats = useChatStore((state) => state.chats);
+  const pathname = usePathname();
   const storeGuideActive = useChatStore((state) => state.guideActive);
   const setActiveChat = useChatStore((state) => state.setActiveChat);
   const setGuideActive = useChatStore((state) => state.setGuideActive);
 
   if (hidden) return null;
 
-  const privateNotesId = chats.find((c) => c.alias === "Private Notes")?.id ?? null;
-  const guideActive = guideActiveProp ?? storeGuideActive;
-  const notesActive =
-    !guideActive &&
-    ((activeChatId === privateNotesId && privateNotesId !== null) ||
-      activeChatId === "private-notes");
-  const chatsActive = !notesActive && !guideActive;
+  const onChatsRoute = pathname === "/chats" || pathname?.startsWith("/chats/") || false;
+  const onNotesRoute = pathname === "/notes" || pathname?.startsWith("/notes/") || false;
+  const onSettingsRoute = pathname === "/settings" || pathname?.startsWith("/settings/") || false;
+
+  const guideActive = (guideActiveProp ?? storeGuideActive) && onChatsRoute && !addPersonActive;
+  const notesActive = onNotesRoute;
+  const settingsActive = onSettingsRoute;
+  const chatsActive = onChatsRoute && !guideActive && !addPersonActive;
 
   const handleChats = () => {
     setActiveChat(null);
     setGuideActive(false);
-    onChatsClick?.();
+    if (onChatsRoute) {
+      onChatsClick?.();
+      return;
+    }
+    router.push("/chats");
   };
 
   const handleNotes = () => {
     setGuideActive(false);
-    setActiveChat(privateNotesId ?? "private-notes");
-    onNotesClick?.();
+    if (onNotesRoute) {
+      onNotesClick?.();
+      return;
+    }
+    router.push("/notes");
   };
 
   const handleAdd = () => {
-    if (onAddContact) {
+    setGuideActive(false);
+    if (onChatsRoute && onAddContact) {
       onAddContact();
       return;
     }
-    window.dispatchEvent(new CustomEvent("open-add-contact"));
+    router.push("/chats?view=add-person");
   };
 
   const handleGuide = () => {
-    if (onOpenGuide) {
+    if (onChatsRoute && onOpenGuide) {
       onOpenGuide();
       return;
     }
-    setGuideActive(true);
+    router.push("/chats?view=guide");
   };
 
   const handleSettings = () => {
@@ -79,27 +86,24 @@ export default function MobileBottomBar({
     router.push("/settings");
   };
 
-  const tabClass = (active: boolean) =>
-    `relative flex h-12 min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60 ${
+  const tabClass = (active: boolean, isGuide = false) =>
+    `relative flex h-12 min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
       active
-        ? "text-[#10B981]"
-        : isLight
-          ? "text-[#4B5563] hover:text-[#111827]"
-          : "text-[#9CA3AF] hover:text-[#F3F4F6]"
+        ? isGuide
+          ? "text-[#10B981]"
+          : "text-[var(--accent)]"
+        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
     }`;
 
   return (
     <nav
       aria-label="Mobile navigation"
-      className={`sticky inset-x-0 bottom-0 z-30 w-full shrink-0 border-t pb-[env(safe-area-inset-bottom)] md:hidden ${
-        isLight
-          ? "border-[#E2E8F0] bg-[#FFFFFF]"
-          : "border-white/[0.08] bg-[#080C14]"
-      }`}
+      className="sticky inset-x-0 bottom-0 z-30 w-full shrink-0 border-t border-[var(--border)] bg-[var(--surface)] pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       <div className="mx-auto flex h-14 max-w-md items-center justify-around gap-0.5 px-1.5">
         <button
           type="button"
+          data-testid="mobile-chats"
           onClick={handleChats}
           aria-current={chatsActive ? "page" : undefined}
           className={tabClass(chatsActive)}
@@ -107,7 +111,7 @@ export default function MobileBottomBar({
           {chatsActive && (
             <span
               aria-hidden="true"
-              className="absolute top-0 h-0.5 w-6 rounded-full bg-[#10B981]"
+              className="absolute top-0 h-0.5 w-6 rounded-full bg-[var(--accent)]"
             />
           )}
           <MessageCircle className="h-5 w-5" strokeWidth={1.85} aria-hidden="true" />
@@ -116,6 +120,7 @@ export default function MobileBottomBar({
 
         <button
           type="button"
+          data-testid="mobile-notes"
           onClick={handleNotes}
           aria-current={notesActive ? "page" : undefined}
           className={tabClass(notesActive)}
@@ -123,7 +128,7 @@ export default function MobileBottomBar({
           {notesActive && (
             <span
               aria-hidden="true"
-              className="absolute top-0 h-0.5 w-6 rounded-full bg-[#10B981]"
+              className="absolute top-0 h-0.5 w-6 rounded-full bg-[var(--accent)]"
             />
           )}
           <FileText className="h-5 w-5" strokeWidth={1.85} aria-hidden="true" />
@@ -132,18 +137,20 @@ export default function MobileBottomBar({
 
         <button
           type="button"
+          data-testid="mobile-add"
           onClick={handleAdd}
-          aria-label="Add contact"
-          className="mx-1 flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#10B981] text-[#080C14] transition-colors hover:bg-[#059669] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60"
+          aria-label="Add person"
+          className="mx-1 flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60"
         >
           <Plus className="h-5 w-5" strokeWidth={2.25} aria-hidden="true" />
         </button>
 
         <button
           type="button"
+          data-testid="mobile-guide"
           onClick={handleGuide}
           aria-current={guideActive ? "page" : undefined}
-          className={tabClass(guideActive)}
+          className={tabClass(guideActive, true)}
         >
           {guideActive && (
             <span
@@ -157,9 +164,17 @@ export default function MobileBottomBar({
 
         <button
           type="button"
+          data-testid="mobile-settings"
           onClick={handleSettings}
-          className={tabClass(false)}
+          aria-current={settingsActive ? "page" : undefined}
+          className={tabClass(settingsActive)}
         >
+          {settingsActive && (
+            <span
+              aria-hidden="true"
+              className="absolute top-0 h-0.5 w-6 rounded-full bg-[var(--accent)]"
+            />
+          )}
           <Settings className="h-5 w-5" strokeWidth={1.85} aria-hidden="true" />
           <span className="text-[10px] font-medium leading-none">Settings</span>
         </button>

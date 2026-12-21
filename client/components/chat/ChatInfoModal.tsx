@@ -14,6 +14,7 @@ export default function ChatInfoModal({
   const deleteChat = useChatStore((s) => s.deleteChat);
   const showToast = useChatStore((s) => s.showToast);
   const [fingerprint, setFingerprint] = useState("Computing…");
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,7 +52,6 @@ export default function ChatInfoModal({
     void updateChat(chat.id, { blocked: !chat.blocked }).catch(fail);
 
   const removeChat = async () => {
-    if (!window.confirm(`Delete the chat with ${chat.alias}? This cannot be undone.`)) return;
     try {
       await deleteChat(chat.id);
       onClose();
@@ -65,26 +65,26 @@ export default function ChatInfoModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Chat info for ${chat.alias}`}
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-[var(--overlay-scrim)]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-white/10 bg-[#0d1117] p-5 text-sm text-gray-400"
+        className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm text-[var(--text-secondary)] shadow-[var(--shadow-menu)]"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">{chat.alias}</h2>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">{chat.alias}</h2>
           <button
             type="button"
             aria-label="Close chat info"
             onClick={onClose}
-            className="rounded-lg px-2 py-1 text-gray-400 hover:bg-white/5 hover:text-white"
+            className="rounded-lg px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)]"
           >
             ✕
           </button>
         </div>
 
-        <p className="mb-1 text-xs font-semibold text-white">Disappearing timer</p>
+        <p className="mb-1 text-xs font-semibold text-[var(--text-primary)]">Disappearing timer</p>
         <input
           type="range"
           min="0"
@@ -93,31 +93,51 @@ export default function ChatInfoModal({
           aria-label="Disappearing timer"
           value={chat.disappearingMs ? chat.disappearingMs / 3600000 : 0}
           onChange={(event) => setTimer(Number(event.target.value))}
-          className="w-full accent-emerald-500"
+          className="w-full accent-[var(--accent)]"
         />
         <div className="mb-4 flex justify-between text-xs">
           <span>Off</span>
           <span>24 hours</span>
         </div>
 
-        <p className="mb-1 text-xs font-semibold text-white">Security fingerprint</p>
-        <p className="mb-4 break-words font-mono text-xs text-gray-400">{fingerprint}</p>
+        <p className="mb-1 text-xs font-semibold text-[var(--text-primary)]">Security fingerprint</p>
+        <p className="mb-4 break-words font-mono text-xs text-[var(--text-secondary)]">{fingerprint}</p>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void toggleBlock()}
-            className="rounded-lg border border-white/10 bg-[#161b22] px-3 py-2 text-xs text-white hover:bg-white/10"
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--hover)]"
           >
             {chat.blocked ? "Unblock contact" : "Block contact"}
           </button>
-          <button
-            type="button"
-            onClick={() => void removeChat()}
-            className="rounded-lg border border-white/10 bg-[#161b22] px-3 py-2 text-xs text-red-400 hover:bg-white/10"
-          >
-            Delete chat
-          </button>
+          {!confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)]"
+            >
+              Delete chat
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-medium text-[var(--danger)]">Confirm delete?</span>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(false)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void removeChat()}
+                className="rounded-lg bg-[var(--danger-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
+              >
+                Delete
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

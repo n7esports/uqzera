@@ -38,11 +38,12 @@ function ContextMenuComponent({ items, children }: ContextMenuProps) {
       <AnimatePresence>
         {visible && (
           <motion.div
+            data-menu-surface="true"
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             style={{ top: pos.y, left: pos.x }}
-            className="fixed z-[9999] w-48 rounded-lg border border-white/[0.08] bg-[#121824] py-1 shadow-xl"
+            className="fixed z-[9999] w-48 rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1 shadow-[var(--shadow-menu)] text-[var(--text-primary)]"
           >
             {items.map((item) => (
               <button
@@ -52,7 +53,7 @@ function ContextMenuComponent({ items, children }: ContextMenuProps) {
                   item.onClick();
                   setVisible(false);
                 }}
-                className="w-full px-4 py-2 text-left text-sm text-[#F3F4F6] transition-colors hover:bg-white/[0.06]"
+                className="w-full px-4 py-2 text-left text-sm text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)]"
               >
                 {item.label}
               </button>

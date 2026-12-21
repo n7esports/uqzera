@@ -14,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 import { useChatStore, type ChatSummary } from "../../store/useChatStore";
-import { useSettingsStore } from "../../store/useSettingsStore";
 
 const TTL_OPTIONS = [
   { value: 0, label: "Off" },
@@ -32,7 +31,6 @@ export function ContactInfoPane({
   onClose: () => void;
   onOpenVerifyKey?: () => void;
 }) {
-  const theme = useSettingsStore((s) => s.theme);
   const updateChat = useChatStore((s) => s.updateChat);
   const clearChatMessages = useChatStore((s) => s.clearChatMessages);
   const deleteChat = useChatStore((s) => s.deleteChat);
@@ -43,17 +41,6 @@ export function ContactInfoPane({
   const [fingerprint, setFingerprint] = useState("Computing...");
   const [copied, setCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  const isLight = theme === "light";
-  const bgPane = isLight ? "bg-white" : "bg-[#080C14]";
-  const bgCard = isLight ? "bg-[#F8F9FB]" : "bg-[#121824]";
-  const borderColor = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#E6F4F1]" : "bg-[#0F766E]/20";
-  const accentBorder = isLight ? "border-[#B2DFDB]" : "border-[#10B981]/25";
-  const hoverBg = isLight ? "hover:bg-[#F3F4F6]" : "hover:bg-white/[0.05]";
 
   useEffect(() => {
     let cancelled = false;
@@ -100,15 +87,15 @@ export function ContactInfoPane({
   return (
     <aside
       aria-label={`Contact info for ${chat.alias}`}
-      className={`flex h-full w-full sm:w-80 shrink-0 flex-col border-l ${borderColor} ${bgPane} overflow-y-auto custom-scrollbar`}
+      className="flex h-full w-full sm:w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--sidebar)] overflow-y-auto custom-scrollbar"
     >
-      <div className={`flex h-14 shrink-0 items-center justify-between border-b ${borderColor} px-4`}>
-        <h2 className={`text-sm font-semibold ${textPrimary}`}>Contact info</h2>
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border)] px-4">
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Contact info</h2>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close contact info"
-          className={`flex h-8 w-8 items-center justify-center rounded-lg ${textSecondary} ${hoverBg} transition-colors`}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -117,68 +104,64 @@ export function ContactInfoPane({
       <div className="flex flex-col gap-4 p-4">
         {/* Identity */}
         <div className="flex flex-col items-center text-center py-2">
-          <div
-            className={`mb-3 flex h-16 w-16 items-center justify-center rounded-full border ${accentBorder} ${accentBg} text-lg font-semibold ${accent}`}
-          >
+          <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] text-lg font-semibold text-[var(--accent)]">
             {initials || "U"}
           </div>
-          <h3 className={`text-base font-semibold ${textPrimary}`}>{chat.alias}</h3>
-          <span
-            className={`mt-1.5 inline-flex items-center gap-1 rounded-full border ${accentBorder} ${accentBg} px-2.5 py-0.5 font-mono text-[10px] font-medium ${accent}`}
-          >
+          <h3 className="text-base font-semibold text-[var(--text-primary)]">{chat.alias}</h3>
+          <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
             End-to-end encrypted
           </span>
         </div>
 
         {/* Share ID / Public Key */}
-        <div className={`rounded-xl border ${borderColor} ${bgCard} p-3`}>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
           <div className="flex items-center justify-between gap-2 mb-1">
-            <span className={`font-mono text-[10px] uppercase tracking-wider ${textSecondary}`}>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
               Share ID
             </span>
             <button
               type="button"
               onClick={handleCopyKey}
-              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] ${accent} ${hoverBg} transition-colors`}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--hover)] transition-colors"
             >
               {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
               <span>{copied ? "Copied" : "Copy"}</span>
             </button>
           </div>
-          <p className={`break-all font-mono text-[11px] ${textPrimary}`}>
+          <p className="break-all font-mono text-[11px] text-[var(--text-primary)]">
             {chat.recipientPubKey || "Key pending"}
           </p>
         </div>
 
         {/* Security Fingerprint */}
-        <div className={`rounded-xl border ${borderColor} ${bgCard} p-3`}>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
           <div className="flex items-center justify-between gap-2 mb-1">
-            <span className={`font-mono text-[10px] uppercase tracking-wider ${textSecondary}`}>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
               Security fingerprint
             </span>
             {onOpenVerifyKey && (
               <button
                 type="button"
                 onClick={onOpenVerifyKey}
-                className={`text-[11px] font-medium ${accent} hover:underline`}
+                className="text-[11px] font-medium text-[var(--accent)] hover:underline"
               >
                 Verify QR
               </button>
             )}
           </div>
-          <p className={`break-words font-mono text-[11px] leading-relaxed ${textSecondary}`}>
+          <p className="break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
             {fingerprint}
           </p>
         </div>
 
         {/* Disappearing messages TTL */}
-        <div className={`rounded-xl border ${borderColor} ${bgCard} p-3`}>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
           <div className="flex items-center gap-1.5 mb-2">
-            <Clock className={`h-3.5 w-3.5 ${accent}`} aria-hidden="true" />
-            <span className={`text-xs font-medium ${textPrimary}`}>Disappearing (TTL)</span>
+            <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <span className="text-xs font-medium text-[var(--text-primary)]">Disappearing (TTL)</span>
           </div>
-          <div className={`grid grid-cols-4 gap-1 rounded-lg border ${borderColor} p-0.5`}>
+          <div className="grid grid-cols-4 gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-0.5">
             {TTL_OPTIONS.map((opt) => {
               const active = ephemeralTtl === opt.value;
               return (
@@ -192,7 +175,7 @@ export function ContactInfoPane({
                     });
                   }}
                   className={`rounded-md py-1 font-mono text-[11px] font-medium transition-colors ${
-                    active ? `${accentBg} ${accent}` : `${textSecondary} ${hoverBg}`
+                    active ? "bg-[var(--selected)] text-[var(--accent)]" : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
                   }`}
                 >
                   {opt.label}
@@ -203,7 +186,7 @@ export function ContactInfoPane({
         </div>
 
         {/* Quick toggles */}
-        <div className={`flex flex-col divide-y ${isLight ? "divide-[#E5E7EB]" : "divide-white/[0.08]"} rounded-xl border ${borderColor} ${bgCard} overflow-hidden`}>
+        <div className="flex flex-col divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] overflow-hidden">
           <button
             type="button"
             onClick={() =>
@@ -214,7 +197,7 @@ export function ContactInfoPane({
                   : { mutedForever: true, mutedUntil: undefined },
               )
             }
-            className={`flex items-center justify-between px-3 py-2.5 text-xs ${textPrimary} ${hoverBg} transition-colors`}
+            className="flex items-center justify-between px-3 py-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
           >
             <span className="flex items-center gap-2">
               {muted ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
@@ -225,10 +208,10 @@ export function ContactInfoPane({
           <button
             type="button"
             onClick={() => void updateChat(chat.id, { favorite: !chat.favorite })}
-            className={`flex items-center justify-between px-3 py-2.5 text-xs ${textPrimary} ${hoverBg} transition-colors`}
+            className="flex items-center justify-between px-3 py-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
           >
             <span className="flex items-center gap-2">
-              <Star className={`h-3.5 w-3.5 ${chat.favorite ? accent : ""}`} />
+              <Star className={`h-3.5 w-3.5 ${chat.favorite ? "text-[var(--accent)]" : ""}`} />
               <span>{chat.favorite ? "Remove from favourites" : "Add to favourites"}</span>
             </span>
           </button>
@@ -236,7 +219,7 @@ export function ContactInfoPane({
           <button
             type="button"
             onClick={() => void updateChat(chat.id, { blocked: !chat.blocked })}
-            className={`flex items-center justify-between px-3 py-2.5 text-xs ${textPrimary} ${hoverBg} transition-colors`}
+            className="flex items-center justify-between px-3 py-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
           >
             <span className="flex items-center gap-2">
               <Ban className="h-3.5 w-3.5" />
@@ -255,7 +238,7 @@ export function ContactInfoPane({
                 });
               });
             }}
-            className={`flex items-center justify-between px-3 py-2.5 text-xs ${textPrimary} ${hoverBg} transition-colors`}
+            className="flex items-center justify-between px-3 py-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
           >
             <span className="flex items-center gap-2">
               <X className="h-3.5 w-3.5" />
@@ -267,7 +250,7 @@ export function ContactInfoPane({
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className={`flex items-center justify-between px-3 py-2.5 text-xs text-red-500 ${hoverBg} transition-colors`}
+              className="flex items-center justify-between px-3 py-2.5 text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)] transition-colors"
             >
               <span className="flex items-center gap-2">
                 <Trash2 className="h-3.5 w-3.5" />
@@ -276,12 +259,12 @@ export function ContactInfoPane({
             </button>
           ) : (
             <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-              <span className="text-xs text-red-500 font-medium">Delete permanently?</span>
+              <span className="text-xs text-[var(--danger)] font-medium">Delete permanently?</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
-                  className={`rounded-md px-2 py-1 text-[11px] ${textSecondary} ${hoverBg}`}
+                  className="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--hover)]"
                 >
                   Cancel
                 </button>
@@ -290,7 +273,7 @@ export function ContactInfoPane({
                   onClick={() => {
                     void deleteChat(chat.id).then(() => onClose());
                   }}
-                  className="rounded-md bg-red-500/15 px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-500/25"
+                  className="rounded-md bg-[var(--danger-bg)] px-2 py-1 text-[11px] font-medium text-[var(--danger)] hover:opacity-90"
                 >
                   Confirm
                 </button>

@@ -84,7 +84,7 @@ export default function CookieConsent() {
       )}
 
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-scrim)]">
           <div className="w-full max-w-md rounded border border-hairline bg-surface-container p-6 shadow-panel">
             <h2 className="mb-4 text-base font-medium text-on-surface">
               Cookie Preferences

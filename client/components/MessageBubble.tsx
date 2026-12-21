@@ -34,19 +34,16 @@ function formatEphemeral(seconds: number): string {
   return `${Math.max(0, Math.round(seconds))}s`;
 }
 
-function EphemeralRing({ seconds, isLight }: { seconds: number; isLight: boolean }) {
+function EphemeralRing({ seconds }: { seconds: number }) {
   const radius = 5;
   const circumference = 2 * Math.PI * radius;
   const maxRef = seconds > 3600 ? 86400 : seconds > 300 ? 3600 : 300;
   const ratio = Math.min(1, Math.max(0.08, seconds / maxRef));
   const dashOffset = circumference * (1 - ratio);
-  const strokeColor = isLight ? "#0F766E" : "#10B981";
 
   return (
     <span
-      className={`inline-flex items-center gap-1 font-mono text-[10px] tabular-nums ${
-        isLight ? "text-[#0F766E]" : "text-[#10B981]"
-      }`}
+      className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums text-[var(--accent)]"
       title={`Self-destructs in ${formatEphemeral(seconds)}`}
       aria-label={`Self-destructs in ${formatEphemeral(seconds)}`}
     >
@@ -56,7 +53,7 @@ function EphemeralRing({ seconds, isLight }: { seconds: number; isLight: boolean
           cy="6"
           r={radius}
           fill="none"
-          stroke={isLight ? "rgba(15, 118, 110, 0.2)" : "rgba(16, 185, 129, 0.2)"}
+          stroke="var(--border-strong)"
           strokeWidth="1.5"
         />
         <circle
@@ -64,7 +61,7 @@ function EphemeralRing({ seconds, isLight }: { seconds: number; isLight: boolean
           cy="6"
           r={radius}
           fill="none"
-          stroke={strokeColor}
+          stroke="var(--accent)"
           strokeWidth="1.5"
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
@@ -76,40 +73,36 @@ function EphemeralRing({ seconds, isLight }: { seconds: number; isLight: boolean
   );
 }
 
-function DeliveryStatus({ status, isLight }: { status: DisplayStatus; isLight: boolean }) {
-  const mutedColor = isLight ? "text-[#6B7280]" : "text-[#9CA3AF]";
-  const deliveredColor = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const readColor = isLight ? "text-[#0F766E]" : "text-[#34D399]";
-
+function DeliveryStatus({ status }: { status: DisplayStatus }) {
   const indicators = {
     queued: {
       label: "Sending",
-      className: mutedColor,
+      className: "text-[var(--text-secondary)]",
       icon: <ClockPendingIcon width={14} height={14} />,
     },
     relayAccepted: {
       label: "Relay accepted",
-      className: mutedColor,
+      className: "text-[var(--text-secondary)]",
       icon: <DoubleTickReadIcon width={14} height={14} />,
     },
     sent: {
       label: "Sent",
-      className: mutedColor,
+      className: "text-[var(--text-secondary)]",
       icon: <SingleTickSentIcon width={14} height={14} />,
     },
     delivered: {
       label: "Delivered",
-      className: deliveredColor,
+      className: "text-[var(--accent)]",
       icon: <BlueTicksDeliveredIcon width={14} height={14} />,
     },
     read: {
       label: "Read",
-      className: readColor,
+      className: "text-[var(--accent-soft)]",
       icon: <DoubleTickReadIcon width={14} height={14} />,
     },
     failed: {
       label: "Failed to send",
-      className: "text-red-500",
+      className: "text-[var(--danger)]",
       icon: <FailedMessageIcon width={14} height={14} />,
     },
   } satisfies Record<DisplayStatus, { label: string; className: string; icon: React.ReactNode }>;
@@ -142,7 +135,6 @@ function MessageBubble({
   selected?: boolean;
   onToggleSelect?: (_id: string) => void;
 }) {
-  const theme = useSettingsStore((s) => s.theme);
   const density = useSettingsStore((s) => s.density);
   const corners = useSettingsStore((s) => s.corners);
   const monospaceKeys = useSettingsStore((s) => s.monospaceKeys);
@@ -177,31 +169,11 @@ function MessageBubble({
     };
   }, [menuOpen, pickerOpen]);
 
-  const isLight = theme === "light";
   const alignment = isMe ? "justify-end" : "justify-start";
 
-  const bubbleBg = isLight
-    ? isMe
-      ? "bg-[#E6F4F1]"
-      : "bg-white"
-    : isMe
-      ? "bg-[#0F766E]/20"
-      : "bg-[#121824]";
-  const bubbleBorder = isLight
-    ? isMe
-      ? "border border-[#B2DFDB]"
-      : "border border-[#E5E7EB]"
-    : isMe
-      ? "border border-[#10B981]/25"
-      : "border border-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const menuBg = isLight ? "bg-white" : "bg-[#121824]";
-  const menuBorder = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const dividerColor = isLight ? "bg-[#E5E7EB]" : "bg-white/[0.08]";
-  const hoverBg = isLight ? "hover:bg-[#F3F4F6]" : "hover:bg-white/[0.06]";
-  const replyBoxBg = isLight ? "bg-black/[0.04] border-[#B2DFDB]" : "bg-[#080C14]/70 border-white/[0.08]";
+  const bubbleClasses = isMe
+    ? "bg-[var(--bubble-out)] border border-[var(--bubble-out-border)] text-[var(--bubble-out-text)]"
+    : "bg-[var(--surface)] border border-[var(--bubble-in-border)] text-[var(--text-primary)]";
 
   const radiusMap: Record<CornerMode, string> = {
     rounded: isMe ? "rounded-xl rounded-tr-sm rounded-br-xl" : "rounded-xl rounded-tl-sm rounded-bl-xl",
@@ -315,7 +287,7 @@ function MessageBubble({
           onChange={() => onToggleSelect?.(message.id)}
           onClick={(e) => e.stopPropagation()}
           aria-label="Select message"
-          className="h-4 w-4 shrink-0 rounded accent-[#0F766E] cursor-pointer"
+          className="h-4 w-4 shrink-0 rounded accent-[var(--accent)] cursor-pointer"
         />
       )}
 
@@ -334,7 +306,7 @@ function MessageBubble({
               setMenuOpen(false);
             }}
             aria-label="React to message"
-            className={`flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} ${hoverBg} transition-colors`}
+            className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
           >
             <Smile className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -346,7 +318,7 @@ function MessageBubble({
               setPickerOpen(false);
             }}
             aria-label="Message actions"
-            className={`flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} ${hoverBg} transition-colors`}
+            className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
           >
             <ChevronDown className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -357,15 +329,16 @@ function MessageBubble({
         {/* Floating reaction pill */}
         {pickerOpen && (
           <div
+            data-menu-surface="true"
             onClick={(e) => e.stopPropagation()}
-            className={`absolute -top-11 ${isMe ? "right-0" : "left-0"} z-30 flex items-center gap-0.5 rounded-full border ${menuBorder} ${menuBg} px-1.5 py-1 shadow-lg`}
+            className={`absolute -top-11 ${isMe ? "right-0" : "left-0"} z-30 flex items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
           >
             {PRIMARY_REACTIONS.map((emoji) => (
               <button
                 key={emoji}
                 type="button"
                 onClick={() => handleReact(emoji)}
-                className={`flex h-7 w-7 items-center justify-center rounded-full text-sm transition-transform hover:scale-110 ${hoverBg}`}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-sm transition-transform hover:scale-110 hover:bg-[var(--hover)]"
                 aria-label={`React with ${emoji}`}
               >
                 {emoji}
@@ -375,20 +348,21 @@ function MessageBubble({
               type="button"
               onClick={() => setExpandedPicker((v) => !v)}
               aria-label="More reactions"
-              className={`flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} ${hoverBg} transition-colors`}
+              className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             {expandedPicker && (
               <div
-                className={`absolute top-full mt-1 ${isMe ? "right-0" : "left-0"} z-40 flex items-center gap-0.5 rounded-full border ${menuBorder} ${menuBg} px-1.5 py-1 shadow-lg`}
+                data-menu-surface="true"
+                className={`absolute top-full mt-1 ${isMe ? "right-0" : "left-0"} z-40 flex items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
               >
                 {EXTRA_REACTIONS.map((emoji) => (
                   <button
                     key={emoji}
                     type="button"
                     onClick={() => handleReact(emoji)}
-                    className={`flex h-7 w-7 items-center justify-center rounded-full text-sm transition-transform hover:scale-110 ${hoverBg}`}
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-sm transition-transform hover:scale-110 hover:bg-[var(--hover)]"
                     aria-label={`React with ${emoji}`}
                   >
                     {emoji}
@@ -403,14 +377,15 @@ function MessageBubble({
         {menuOpen && (
           <div
             role="menu"
+            data-menu-surface="true"
             onClick={(e) => e.stopPropagation()}
-            className={`absolute top-full mt-1 ${isMe ? "right-0" : "left-0"} z-30 w-48 rounded-xl border ${menuBorder} ${menuBg} py-1.5 shadow-xl`}
+            className={`absolute top-full mt-1 ${isMe ? "right-0" : "left-0"} z-30 w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
           >
             <button
               type="button"
               role="menuitem"
               onClick={handleReply}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs ${textPrimary} ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
             >
               <Reply className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Reply</span>
@@ -419,7 +394,7 @@ function MessageBubble({
               type="button"
               role="menuitem"
               onClick={handleCopy}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs ${textPrimary} ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
             >
               <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Copy</span>
@@ -431,7 +406,7 @@ function MessageBubble({
                 useChatStore.getState().toggleMessagePin(message.chatId, message.id);
                 setMenuOpen(false);
               }}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs ${textPrimary} ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
             >
               {message.pinned ? (
                 <PinOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -447,10 +422,10 @@ function MessageBubble({
                 useChatStore.getState().toggleMessageStar(message.chatId, message.id);
                 setMenuOpen(false);
               }}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs ${textPrimary} ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
             >
               <Star
-                className={`h-3.5 w-3.5 shrink-0 ${message.starred ? `${accent} fill-current` : ""}`}
+                className={`h-3.5 w-3.5 shrink-0 ${message.starred ? "text-[var(--accent)] fill-current" : ""}`}
                 aria-hidden="true"
               />
               <span>{message.starred ? "Unstar" : "Star"}</span>
@@ -459,13 +434,13 @@ function MessageBubble({
               type="button"
               role="menuitem"
               onClick={handleAddToNote}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs ${textPrimary} ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
             >
               <FilePlus2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Add text to note</span>
             </button>
 
-            <div className={`my-1 h-px ${dividerColor}`} role="separator" />
+            <div className="my-1 h-px bg-[var(--border)]" role="separator" />
 
             <button
               type="button"
@@ -474,7 +449,7 @@ function MessageBubble({
                 useChatStore.getState().deleteMessage(message.chatId, message.id, "me");
                 setMenuOpen(false);
               }}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-red-500 ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)] transition-colors"
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Delete for me</span>
@@ -486,7 +461,7 @@ function MessageBubble({
                 useChatStore.getState().deleteMessage(message.chatId, message.id, "everyone");
                 setMenuOpen(false);
               }}
-              className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-red-500 ${hoverBg} transition-colors`}
+              className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--danger)] hover:bg-[var(--danger-bg)] transition-colors"
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Delete for everyone</span>
@@ -495,7 +470,7 @@ function MessageBubble({
         )}
 
         <motion.div
-          className={`inline-flex flex-col ${bubbleRadius} ${densityClass} ${minWidthClass} ${bubbleBg} ${bubbleBorder} break-words ${textPrimary} w-fit`}
+          className={`inline-flex flex-col ${bubbleRadius} ${densityClass} ${minWidthClass} ${bubbleClasses} break-words w-fit`}
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.14 }}
@@ -508,42 +483,42 @@ function MessageBubble({
           }}
         >
           {message.replyTo && (
-            <div className={`mb-2 rounded-lg border-l-2 border ${replyBoxBg} px-2.5 py-1.5`}>
-              <p className={`font-mono text-[10px] font-medium ${accent}`}>
+            <div className="mb-2 rounded-lg border border-[var(--border)] border-l-2 border-l-[var(--accent)] bg-[var(--surface-subtle)] px-2.5 py-1.5">
+              <p className="font-mono text-[10px] font-medium text-[var(--accent)]">
                 {message.replyTo.alias}
               </p>
-              <p className={`line-clamp-1 text-xs ${textSecondary}`}>
+              <p className="line-clamp-1 text-xs text-[var(--text-secondary)]">
                 {message.replyTo.excerpt}
               </p>
             </div>
           )}
 
           <p
-            className={`whitespace-pre-wrap break-words leading-relaxed ${textPrimary} ${
-              monospaceKeys ? "font-mono" : ""
-            }`}
+            className={`whitespace-pre-wrap break-words leading-relaxed ${
+              isMe ? "text-[var(--bubble-out-text)]" : "text-[var(--text-primary)]"
+            } ${monospaceKeys ? "font-mono" : ""}`}
           >
             {message.content}
           </p>
 
           <div className="mt-1 flex items-center justify-end gap-1.5">
             {message.pinned && (
-              <Pin className={`h-2.5 w-2.5 ${textSecondary}`} aria-label="Pinned" />
+              <Pin className="h-2.5 w-2.5 text-[var(--text-secondary)]" aria-label="Pinned" />
             )}
             {message.starred && (
-              <Star className={`h-2.5 w-2.5 ${accent} fill-current`} aria-label="Starred" />
+              <Star className="h-2.5 w-2.5 text-[var(--accent)] fill-current" aria-label="Starred" />
             )}
             {message.ephemeralTimer && message.ephemeralTimer > 0 && (
-              <EphemeralRing seconds={message.ephemeralTimer} isLight={isLight} />
+              <EphemeralRing seconds={message.ephemeralTimer} />
             )}
-            <span className={`font-mono text-[10px] ${textSecondary} tabular-nums`}>
+            <span className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
               {new Date(message.timestamp).toLocaleTimeString([], {
                 hour: "numeric",
                 minute: "2-digit",
                 hour12: true,
               })}
             </span>
-            {isMe && <DeliveryStatus status={status} isLight={isLight} />}
+            {isMe && <DeliveryStatus status={status} />}
           </div>
         </motion.div>
 
@@ -558,7 +533,7 @@ function MessageBubble({
                   e.stopPropagation();
                   handleReact(emoji);
                 }}
-                className={`inline-flex items-center rounded-full border ${menuBorder} ${menuBg} px-1.5 py-0.5 text-xs shadow-sm transition-transform hover:scale-105`}
+                className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-xs shadow-sm transition-transform hover:scale-105 hover:bg-[var(--hover)]"
                 aria-label={`Remove ${emoji} reaction`}
               >
                 {emoji}
@@ -583,7 +558,7 @@ function MessageBubble({
               setMenuOpen(false);
             }}
             aria-label="React to message"
-            className={`flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} ${hoverBg} transition-colors`}
+            className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
           >
             <Smile className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -595,7 +570,7 @@ function MessageBubble({
               setPickerOpen(false);
             }}
             aria-label="Message actions"
-            className={`flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} ${hoverBg} transition-colors`}
+            className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
           >
             <ChevronDown className="h-4 w-4" aria-hidden="true" />
           </button>

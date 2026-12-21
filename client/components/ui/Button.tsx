@@ -22,13 +22,13 @@ export default function Button({
   children,
   ...props
 }: ButtonProps) {
-  const baseStyles = 'inline-flex items-center justify-center font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2';
+  const baseStyles = 'inline-flex items-center justify-center font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)]';
   
   const variantStyles: Record<string, string> = {
-    primary: 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm',
-    secondary: 'bg-surface-container hover:bg-surface-high text-on-surface border border-hairline',
-    danger: 'bg-error hover:bg-error/90 text-white shadow-sm',
-    ghost: 'text-on-surface hover:bg-surface-high',
+    primary: 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--on-accent)] shadow-sm',
+    secondary: 'bg-[var(--surface)] hover:bg-[var(--hover)] text-[var(--text-primary)] border border-[var(--border-strong)]',
+    danger: 'bg-[var(--danger)] hover:opacity-90 text-[var(--text-inverse)] shadow-sm',
+    ghost: 'text-[var(--text-primary)] hover:bg-[var(--hover)]',
   };
 
   const sizeStyles: Record<string, string> = {

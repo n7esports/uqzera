@@ -65,7 +65,7 @@ describe("relay lifecycle (unlock -> start -> E2EE send/receive -> lock)", () =>
       error: null,
     });
     useVaultStore.setState({
-      isUnlocked: false,
+      isReady: false,
       vaultKey: null,
       identity: null,
     });
@@ -76,7 +76,7 @@ describe("relay lifecycle (unlock -> start -> E2EE send/receive -> lock)", () =>
     vi.restoreAllMocks();
     await sqliteStore.clearStore();
     useVaultStore.setState({
-      isUnlocked: false,
+      isReady: false,
       vaultKey: null,
       identity: null,
     });
@@ -108,7 +108,7 @@ describe("relay lifecycle (unlock -> start -> E2EE send/receive -> lock)", () =>
 
     // Unlock vault with Alice's real libsodium identity.
     useVaultStore.setState({
-      isUnlocked: true,
+      isReady: true,
       vaultKey: dek,
       identity: aliceForVault,
     });
@@ -193,7 +193,7 @@ describe("relay lifecycle (unlock -> start -> E2EE send/receive -> lock)", () =>
     expect(useChatStore.getState().pendingRequests).toHaveLength(0);
 
     // Lock vault: transport stops, private keys are zeroed, plaintext state is wiped.
-    useVaultStore.getState().lockVault();
+    useVaultStore.getState().clearMemoryKeys();
 
     expect(stopSpy).toHaveBeenCalled();
     expect(useChatStore.getState().isRelayConnected).toBe(false);

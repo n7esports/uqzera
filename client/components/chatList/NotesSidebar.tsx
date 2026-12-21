@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useChatStore } from "../../store/useChatStore";
 import { useVaultStore } from "../../store/useVaultStore";
-import { useSettingsStore } from "../../store/useSettingsStore";
+import { buildShareId, truncateShareId } from "../../lib/shareId";
 
 const BUILTIN_TABS = ["All", "Pinned", "Keys & IDs"] as const;
 const FOLDERS_STORAGE_KEY = "uqzera.notes.folders";
@@ -66,10 +66,6 @@ function writeFolderState(state: StoredFolderState): void {
   }
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function formatTime(timestamp: number): string {
   const date = new Date(timestamp);
   const now = new Date();
@@ -80,9 +76,7 @@ function formatTime(timestamp: number): string {
 }
 
 export default function NotesSidebar() {
-  const theme = useSettingsStore((s) => s.theme);
   const identity = useVaultStore((s) => s.identity);
-  const isUnlocked = useVaultStore((s) => s.isUnlocked);
 
   const notes = useChatStore((s) => s.notes);
   const activeNoteId = useChatStore((s) => s.activeNoteId);
@@ -117,9 +111,8 @@ export default function NotesSidebar() {
   }, []);
 
   const shortShareId = useMemo(() => {
-    if (!identity) return "";
-    const shareId = `uqz1.${bytesToHex(identity.encryptionPublicKey)}`;
-    return `${shareId.slice(0, 11)}...${shareId.slice(-6)}`;
+    const shareId = buildShareId(identity);
+    return shareId ? truncateShareId(shareId) : "";
   }, [identity]);
 
   const visible = useMemo(() => {
@@ -232,23 +225,21 @@ export default function NotesSidebar() {
     if (selectedTab === name) setSelectedTab("All");
   };
 
-  const isLight = theme === "light";
-  const bgSurface = isLight ? "bg-white" : "bg-[#0A0D14]";
-  const bgElevated = isLight ? "bg-[#F3F4F6]" : "bg-[#121824]";
-  const borderColor = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-[#6B7280]";
-  const accentText = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#0F766E]/10" : "bg-[#10B981]/10";
-  const accentBorder = isLight ? "border-[#0F766E]/30" : "border-[#10B981]/30";
-  const focusRing = isLight
-    ? "focus-within:border-[#0F766E] focus-within:ring-[#0F766E]/20"
-    : "focus-within:border-[#10B981] focus-within:ring-[#10B981]/20";
-  const hoverBg = isLight ? "hover:bg-[#F3F4F6]" : "hover:bg-white/[0.04]";
-  const primaryBtn = isLight
-    ? "bg-[#0F766E] text-white hover:bg-[#0D6560]"
-    : "bg-[#10B981] text-[#080C14] hover:bg-[#059669]";
+  const bgSurface = "bg-[var(--sidebar)]";
+  const bgSubtle = "bg-[var(--surface-subtle)]";
+  const bgInputSurface = "bg-[var(--surface)]";
+  const borderColor = "border-[var(--border)]";
+  const borderStrong = "border-[var(--border-strong)]";
+  const textPrimary = "text-[var(--text-primary)]";
+  const textSecondary = "text-[var(--text-secondary)]";
+  const textMuted = "text-[var(--text-muted)]";
+  const accentText = "text-[var(--accent)]";
+  const accentBg = "bg-[var(--selected)]";
+  const accentBorder = "border-[var(--bubble-out-border)]";
+  const focusRing = "focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent)]";
+  const hoverBg = "hover:bg-[var(--hover)]";
+  const primaryBtn =
+    "bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)]";
 
   const allTabs = [...BUILTIN_TABS, ...folderState.folders];
 
@@ -311,7 +302,7 @@ export default function NotesSidebar() {
       {/* Search or create a note pill */}
       <div className="shrink-0 px-4 pb-2">
         <div
-          className={`flex items-center gap-2.5 rounded-full border ${borderColor} ${bgElevated} px-3.5 py-1.5 transition-colors focus-within:ring-1 ${focusRing}`}
+          className={`flex items-center gap-2.5 rounded-full border ${borderStrong} ${bgInputSurface} px-3.5 py-1.5 transition-colors ${focusRing}`}
         >
           <Search className={`h-4 w-4 shrink-0 ${textSecondary}`} strokeWidth={1.8} aria-hidden="true" />
           <input
@@ -321,7 +312,7 @@ export default function NotesSidebar() {
             onKeyDown={handleSearchKeyDown}
             placeholder="Search or create a note"
             aria-label="Search or create a note"
-            className={`w-full border-none bg-transparent text-sm outline-none ring-0 placeholder:text-[#6B7280] focus:outline-none focus:ring-0 ${textPrimary}`}
+            className={`w-full border-none bg-transparent text-sm outline-none ring-0 placeholder:text-[var(--text-secondary)] focus:outline-none focus:ring-0 ${textPrimary}`}
           />
           {query && (
             <button
@@ -347,7 +338,7 @@ export default function NotesSidebar() {
 
       {/* Inline Folder Manager */}
       {showFolderManager && (
-        <div className={`mx-3 mb-2 rounded-xl border ${borderColor} ${bgElevated} p-3`}>
+        <div className={`mx-3 mb-2 rounded-xl border ${borderColor} ${bgSubtle} p-3`}>
           <div className="mb-2 flex items-center justify-between">
             <span className={`text-xs font-semibold ${textPrimary}`}>Manage folders</span>
             <button
@@ -367,7 +358,7 @@ export default function NotesSidebar() {
               maxLength={32}
               placeholder="New folder name..."
               aria-label="New folder name"
-              className={`min-w-0 flex-1 rounded-lg border ${borderColor} ${bgSurface} px-2.5 py-1.5 text-xs ${textPrimary} placeholder:text-[#6B7280] outline-none`}
+              className={`min-w-0 flex-1 rounded-lg border ${borderStrong} ${bgInputSurface} px-2.5 py-1.5 text-xs ${textPrimary} placeholder:text-[var(--text-secondary)] outline-none`}
             />
             <button
               type="submit"
@@ -382,14 +373,14 @@ export default function NotesSidebar() {
               {folderState.folders.map((folder) => (
                 <span
                   key={folder}
-                  className={`inline-flex items-center gap-1 rounded-md border ${borderColor} ${bgSurface} px-2 py-0.5 text-[11px] ${textSecondary}`}
+                  className={`inline-flex items-center gap-1 rounded-md border ${borderColor} ${bgInputSurface} px-2 py-0.5 text-[11px] ${textSecondary}`}
                 >
                   <span>{folder}</span>
                   <button
                     type="button"
                     aria-label={`Remove folder ${folder}`}
                     onClick={() => handleDeleteFolder(folder)}
-                    className={`${textMuted} hover:text-red-400`}
+                    className={`${textMuted} hover:text-[var(--danger)]`}
                   >
                     <Trash2 className="h-2.5 w-2.5" />
                   </button>
@@ -412,7 +403,7 @@ export default function NotesSidebar() {
               className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                 active
                   ? `${accentBorder} ${accentBg} ${accentText}`
-                  : `${borderColor} transparent ${textSecondary} ${hoverBg}`
+                  : `${borderColor} ${bgSubtle} ${textSecondary} ${hoverBg}`
               }`}
             >
               {tab}
@@ -423,7 +414,7 @@ export default function NotesSidebar() {
 
       {statusMessage && (
         <div
-          className={`mx-4 mb-2 flex items-center justify-between rounded-lg border ${borderColor} ${bgElevated} px-2.5 py-1.5 text-[11px] ${accentText}`}
+          className={`mx-4 mb-2 flex items-center justify-between rounded-lg border ${borderColor} ${bgSubtle} px-2.5 py-1.5 text-[11px] ${accentText}`}
         >
           <span className="truncate">{statusMessage}</span>
           <button
@@ -446,7 +437,7 @@ export default function NotesSidebar() {
               strokeWidth={1.6}
               aria-hidden="true"
             />
-            <p className={`text-sm font-medium ${textMuted}`}>
+            <p className={`text-sm font-medium ${textSecondary}`}>
               {notes.length === 0 ? "No notes yet" : "No matching notes"}
             </p>
             {query.trim() && (
@@ -456,7 +447,7 @@ export default function NotesSidebar() {
                   void createNote(query.trim(), "", true);
                   setQuery("");
                 }}
-                className={`rounded-lg border ${borderColor} ${bgElevated} px-3 py-1.5 text-xs font-medium ${accentText} transition ${hoverBg}`}
+                className={`rounded-lg border ${borderStrong} ${bgInputSurface} px-3 py-1.5 text-xs font-medium ${accentText} transition ${hoverBg}`}
               >
                 Create &ldquo;{query.trim()}&rdquo;
               </button>
@@ -476,7 +467,7 @@ export default function NotesSidebar() {
                   setNotesTab(note.isDraft ? "drafts" : "saved");
                 }}
                 className={`flex w-full flex-col gap-1 rounded-xl px-3 py-2.5 text-left transition ${
-                  isSelected ? `${accentBg} ${textPrimary}` : `${textSecondary} ${hoverBg}`
+                  isSelected ? `${accentBg} ${accentText}` : `${textSecondary} ${hoverBg}`
                 }`}
               >
                 <span className="flex items-center justify-between gap-2">
@@ -501,7 +492,7 @@ export default function NotesSidebar() {
                   </span>
                   {assignedFolder && (
                     <span
-                      className={`shrink-0 rounded border ${borderColor} px-1.5 py-0.5 font-mono text-[9px] ${textMuted}`}
+                      className={`shrink-0 rounded border ${borderColor} ${bgSubtle} px-1.5 py-0.5 font-mono text-[9px] ${textMuted}`}
                     >
                       {assignedFolder}
                     </span>
@@ -517,8 +508,8 @@ export default function NotesSidebar() {
       <div className={`shrink-0 border-t ${borderColor} px-4 py-2.5`}>
         <div className={`flex items-center justify-between gap-2 font-mono text-[10px] ${textMuted}`}>
           <span className="truncate">Local SQLite vault</span>
-          <span className={`truncate ${isUnlocked && shortShareId ? accentText : textMuted}`}>
-            {isUnlocked && shortShareId ? shortShareId : "Vault locked"}
+          <span className={`truncate ${shortShareId ? accentText : textMuted}`}>
+            {shortShareId || "Preparing ID…"}
           </span>
         </div>
       </div>

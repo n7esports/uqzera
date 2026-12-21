@@ -8,8 +8,8 @@ import {
   type DensityMode,
   type CornerMode,
 } from "../../store/useSettingsStore";
+import { useTheme } from "../providers/ThemeProvider";
 
-const THEME_STORAGE_KEY = "uqzera-theme";
 const FONT_KEY = "uqzera.settings.fontSize";
 const LEGACY_FONT_KEY = "cloak.settings.fontSize";
 
@@ -37,8 +37,7 @@ const CORNERS: { value: CornerMode; label: string }[] = [
 ];
 
 export default function AppearanceSettings() {
-  const theme = useSettingsStore((s) => s.theme);
-  const setThemeStore = useSettingsStore((s) => s.setTheme);
+  const { theme, setTheme } = useTheme();
   const density = useSettingsStore((s) => s.density);
   const setDensity = useSettingsStore((s) => s.setDensity);
   const corners = useSettingsStore((s) => s.corners);
@@ -57,40 +56,22 @@ export default function AppearanceSettings() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  }, [theme]);
-
-  useEffect(() => {
     localStorage.setItem(FONT_KEY, fontSize);
     document.documentElement.setAttribute("data-font-size", fontSize);
   }, [fontSize]);
 
-  const handleSelectTheme = (nextTheme: ThemeMode) => {
-    setThemeStore(nextTheme);
-    localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
-    document.documentElement.setAttribute("data-theme", nextTheme);
-  };
-
-  const isLight = theme === "light";
-  const cardBg = isLight
-    ? "border-[#E5E7EB] bg-[#F8F9FB]"
-    : "border-white/[0.08] bg-[#121824]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-gray-100";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-gray-400";
-  const inactiveBtn = isLight
-    ? "border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-gray-100"
-    : "border-white/[0.08] bg-[#0A0D14] text-gray-300 hover:bg-white/[0.05]";
-  const activeBtn = isLight
-    ? "border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E]"
-    : "border-[#10B981] bg-[#10B981]/15 text-[#10B981]";
+  const cardCls = "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4";
+  const inactiveBtn =
+    "border-[var(--border)] bg-[var(--canvas)] text-[var(--text-secondary)] hover:bg-[var(--hover)]";
+  const activeBtn =
+    "border-[var(--accent)] bg-[var(--selected)] text-[var(--accent)]";
 
   return (
     <div className="flex flex-col gap-5">
       {/* Theme */}
-      <div className={`rounded-2xl border p-4 ${cardBg}`}>
-        <h2 className={`text-sm font-semibold ${textPrimary}`}>Theme</h2>
-        <p className={`mt-1 text-xs ${textMuted}`}>
+      <div className={cardCls}>
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Theme</h2>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
           Switch between Obsidian Dark and UQZERA Light.
         </p>
         <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -102,7 +83,7 @@ export default function AppearanceSettings() {
                 key={t.value}
                 type="button"
                 aria-pressed={active}
-                onClick={() => handleSelectTheme(t.value)}
+                onClick={() => setTheme(t.value)}
                 className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition ${
                   active ? activeBtn : inactiveBtn
                 }`}
@@ -110,7 +91,7 @@ export default function AppearanceSettings() {
                 <Icon className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="min-w-0">
                   <p className="text-xs font-semibold">{t.label}</p>
-                  <p className={`mt-0.5 text-[11px] ${textMuted}`}>{t.desc}</p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{t.desc}</p>
                 </div>
               </button>
             );
@@ -119,9 +100,9 @@ export default function AppearanceSettings() {
       </div>
 
       {/* Font Size */}
-      <div className={`rounded-2xl border p-4 ${cardBg}`}>
-        <h2 className={`text-sm font-semibold ${textPrimary}`}>Font Size</h2>
-        <p className={`mt-1 text-xs ${textMuted}`}>Adjust the base text size.</p>
+      <div className={cardCls}>
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Font Size</h2>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">Adjust the base text size.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           {FONT_SIZES.map((f) => (
             <button
@@ -141,9 +122,9 @@ export default function AppearanceSettings() {
 
       {/* Density & Corners */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className={`rounded-2xl border p-4 ${cardBg}`}>
-          <h2 className={`text-sm font-semibold ${textPrimary}`}>Layout Density</h2>
-          <p className={`mt-1 text-xs ${textMuted}`}>Control message spacing.</p>
+        <div className={cardCls}>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">Layout Density</h2>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">Control message spacing.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {DENSITIES.map((d) => (
               <button
@@ -161,9 +142,9 @@ export default function AppearanceSettings() {
           </div>
         </div>
 
-        <div className={`rounded-2xl border p-4 ${cardBg}`}>
-          <h2 className={`text-sm font-semibold ${textPrimary}`}>Message Corners</h2>
-          <p className={`mt-1 text-xs ${textMuted}`}>Choose bubble radius style.</p>
+        <div className={cardCls}>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">Message Corners</h2>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">Choose bubble radius style.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {CORNERS.map((c) => (
               <button
@@ -183,11 +164,11 @@ export default function AppearanceSettings() {
       </div>
 
       {/* Monospace Keys */}
-      <div className={`rounded-2xl border p-4 ${cardBg}`}>
+      <div className={cardCls}>
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <h2 className={`text-sm font-semibold ${textPrimary}`}>Monospace Keys</h2>
-            <p className={`mt-1 text-xs ${textMuted}`}>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">Monospace Keys</h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
               Display public keys and Share IDs in{" "}
               <span className="font-mono">JetBrains Mono</span>.
             </p>
@@ -200,21 +181,15 @@ export default function AppearanceSettings() {
             onClick={() => setMonospaceKeys(!monospaceKeys)}
             className={`inline-flex h-6 w-10 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
               monospaceKeys
-                ? isLight
-                  ? "border-[#0F766E] bg-[#0F766E]"
-                  : "border-[#10B981] bg-[#10B981]"
-                : isLight
-                  ? "border-[#D1D5DB] bg-white"
-                  : "border-white/[0.08] bg-[#0A0D14]"
+                ? "border-[var(--accent)] bg-[var(--accent)]"
+                : "border-[var(--border-strong)] bg-[var(--canvas)]"
             }`}
           >
             <span
               className={`block h-4 w-4 rounded-full transition-transform ${
                 monospaceKeys
-                  ? "translate-x-4 bg-white"
-                  : isLight
-                    ? "translate-x-0 bg-[#6B7280]"
-                    : "translate-x-0 bg-gray-400"
+                  ? "translate-x-4 bg-[var(--on-accent)]"
+                  : "translate-x-0 bg-[var(--text-muted)]"
               }`}
             />
           </button>

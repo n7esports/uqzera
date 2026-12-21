@@ -334,8 +334,7 @@ export async function verifyPasscode(passcode) {
     return null;
   }
 
-  // Enforce the lockout HERE, not only in the UI: an attacker with script
-  // execution does not render the PasscodeModal, so the check must live in
+  // Enforce the lockout HERE, not only in the UI, so the check lives in
   // the verification path itself. Reject before spending any hash work.
   // NOTE: this is defence-in-depth for a 4-12 digit passcode. A client-side
   // lockout cannot stop an attacker with local file access who drives this

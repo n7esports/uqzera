@@ -11,14 +11,14 @@ const GuideConversation = React.memo(function GuideConversation({
   onBack?: () => void;
 }) {
   return (
-    <article className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-app)]">
-      <header className="flex items-center gap-3 border-b border-[var(--border)] px-6 py-4 bg-[var(--bg-app)]">
+    <article className="flex h-full min-h-0 w-full flex-col bg-[var(--canvas)]">
+      <header className="flex items-center gap-3 border-b border-[var(--border)] px-6 py-4 bg-[var(--canvas)]">
         {onBack && (
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to chats"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex md:hidden h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)]"
           >
             <span aria-hidden="true">←</span>
           </button>
@@ -29,9 +29,9 @@ const GuideConversation = React.memo(function GuideConversation({
         </div>
       </header>
     <PrivacyBackdrop>
-      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-6 py-6 bg-[var(--bg-app)]">
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-6 py-6 bg-[var(--canvas)]">
         <div className="mx-auto w-full max-w-5xl">
-          <p className="mb-6 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-4 text-sm leading-6 text-[var(--text-secondary)]">
+          <p className="mb-6 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm leading-6 text-[var(--text-secondary)]">
             {guideIntro}
           </p>
           <div className="space-y-6">
@@ -49,7 +49,7 @@ const GuideConversation = React.memo(function GuideConversation({
                     return (
                       <article
                         key={item.title}
-                        className="rounded-xl border border-[var(--border)] p-4 bg-[var(--bg-panel)] shadow-sm"
+                        className="rounded-xl border border-[var(--border)] p-4 bg-[var(--surface)] shadow-sm"
                       >
                         <div className="flex items-center gap-2">
                           <ItemIcon
@@ -69,7 +69,7 @@ const GuideConversation = React.memo(function GuideConversation({
               </section>
             ))}
           </div>
-          <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+          <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
               {guideOutro.title}
             </h2>
@@ -81,7 +81,7 @@ const GuideConversation = React.memo(function GuideConversation({
         <div className="mt-6 flex justify-center">
           <button
             type="button"
-            className="rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2 text-sm text-[var(--text-inverse)] font-medium transition-all"
+            className="rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2 text-sm text-[var(--on-accent)] font-medium transition-all"
             onClick={() => {
               if (typeof window !== "undefined") {
                 localStorage.setItem("uqzera.guide.confirmed", "1");

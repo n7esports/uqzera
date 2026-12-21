@@ -94,12 +94,12 @@ function base64ToBytes(encoded: string): Uint8Array {
 }
 
 /**
- * Derives a stable passphrase for the on-device SQLite store from the unlocked
- * vault DEK so encrypted chats persist and decrypt cleanly across reloads.
+ * Derives a stable key string for the on-device SQLite store from the device
+ * key so encrypted chats persist and decrypt cleanly across reloads.
  */
 export async function deriveSqlitePassphrase(dek: Uint8Array): Promise<string> {
   if (dek.length !== 32) {
-    throw new Error("Vault DEK must be 32 bytes.");
+    throw new Error("Device key must be 32 bytes.");
   }
   const sodium = await initCrypto();
   const derived = sodium.crypto_generichash(32, SQLITE_KEY_CONTEXT, dek);

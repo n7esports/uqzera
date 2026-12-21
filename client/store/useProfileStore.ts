@@ -1,7 +1,9 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { persist, createJSONStorage, type StateStorage } from "zustand/middleware";
+import { useSettingsStore } from "./useSettingsStore";
 
 export const MAX_AVATAR_DIMENSION = 256;
 export const MAX_AVATAR_FILE_BYTES = 10 * 1024 * 1024; // 10 MB raw input cap
@@ -18,18 +20,21 @@ export interface ProfileState {
   displayName: string;
   bio: string;
   avatarDataUrl: string | null;
+  setupComplete: boolean;
   updatedAt: number | null;
   setDisplayName: (_name: string) => void;
   setBio: (_bio: string) => void;
   setAvatarDataUrl: (_dataUrl: string | null) => void;
+  completeSetup: (_name: string) => { ok: boolean; error?: string };
   removeAvatar: () => void;
   resetProfile: () => void;
 }
 
 const DEFAULT_PROFILE = {
-  displayName: "Anonymous",
+  displayName: "",
   bio: "",
   avatarDataUrl: null as string | null,
+  setupComplete: false,
   updatedAt: null as number | null,
 };
 
@@ -155,32 +160,113 @@ export const useProfileStore = create<ProfileState>()(
   persist(
     (set) => ({
       ...DEFAULT_PROFILE,
-      setDisplayName: (displayName) =>
+      setDisplayName: (displayName) => {
+        const next = displayName.slice(0, 40);
         set({
-          displayName: displayName.slice(0, 64),
+          displayName: next,
           updatedAt: Date.now(),
-        }),
+        });
+        try {
+          useSettingsStore.getState().setUsername(next);
+        } catch {
+          // ignore
+        }
+      },
       setBio: (bio) =>
         set({
           bio: bio.slice(0, 240),
           updatedAt: Date.now(),
         }),
-      setAvatarDataUrl: (avatarDataUrl) =>
+      setAvatarDataUrl: (avatarDataUrl) => {
         set({
           avatarDataUrl,
           updatedAt: Date.now(),
-        }),
-      removeAvatar: () =>
+        });
+        try {
+          useSettingsStore.getState().setAvatarDataUrl(avatarDataUrl);
+        } catch {
+          // ignore
+        }
+      },
+      completeSetup: (name) => {
+        const trimmed = name.trim().slice(0, 40);
+        if (trimmed.length < 1) {
+          return { ok: false, error: "Please enter a display name." };
+        }
+        set({
+          displayName: trimmed,
+          setupComplete: true,
+          updatedAt: Date.now(),
+        });
+        try {
+          useSettingsStore.getState().setUsername(trimmed);
+        } catch {
+          // ignore
+        }
+        return { ok: true };
+      },
+      removeAvatar: () => {
         set({
           avatarDataUrl: null,
           updatedAt: Date.now(),
-        }),
-      resetProfile: () => set({ ...DEFAULT_PROFILE }),
+        });
+        try {
+          useSettingsStore.getState().setAvatarDataUrl(null);
+        } catch {
+          // ignore
+        }
+      },
+      resetProfile: () => {
+        set({ ...DEFAULT_PROFILE });
+        try {
+          useSettingsStore.getState().setUsername("");
+          useSettingsStore.getState().setAvatarDataUrl(null);
+        } catch {
+          // ignore
+        }
+      },
     }),
     {
       name: "uqzera-local-profile",
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 1,
-    }
-  )
+      version: 2,
+      migrate: (persistedState: unknown, version: number) => {
+        if (!persistedState || typeof persistedState !== "object") {
+          return { ...DEFAULT_PROFILE };
+        }
+        const state = persistedState as Record<string, unknown>;
+        const rawName = typeof state.displayName === "string" ? state.displayName.trim() : "";
+        const migratedComplete =
+          typeof state.setupComplete === "boolean"
+            ? state.setupComplete
+            : version < 2 && rawName.length > 0 && rawName !== "Anonymous";
+        return {
+          displayName: rawName === "Anonymous" && !migratedComplete ? "" : rawName.slice(0, 40),
+          bio: typeof state.bio === "string" ? state.bio.slice(0, 240) : "",
+          avatarDataUrl: typeof state.avatarDataUrl === "string" ? state.avatarDataUrl : null,
+          setupComplete: migratedComplete,
+          updatedAt: typeof state.updatedAt === "number" ? state.updatedAt : null,
+        };
+      },
+    },
+  ),
 );
+
+export function useProfileHydrated(): boolean {
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    if (useProfileStore.persist?.hasHydrated?.()) {
+      setHydrated(true);
+      return;
+    }
+    const unsub = useProfileStore.persist?.onFinishHydration?.(() => {
+      setHydrated(true);
+    });
+    return () => {
+      if (typeof unsub === "function") unsub();
+    };
+  }, []);
+
+  return hydrated;
+}

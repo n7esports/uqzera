@@ -44,12 +44,7 @@ export interface ChatState {
   ephemeralTtl: number;
   toasts: ToastNotification[];
   globalSearch: string;
-  vaultModalOpen: boolean;
-  securityModalOpen: boolean;
-
   setGlobalSearch: (query: string) => void;
-  setVaultModalOpen: (open: boolean) => void;
-  setSecurityModalOpen: (open: boolean) => void;
   addToast: (toast: ToastNotification) => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
@@ -100,8 +95,8 @@ export interface ChatState {
   deleteNote: (id: string) => Promise<void>;
 }
 
-const NOTE_UNLOCK_MESSAGE = "Unlock the vault to open private notes.";
-const VAULT_LOCKED_MESSAGE = "Unlock the vault to access encrypted chats.";
+const NOTE_KEYS_LOADING_MESSAGE = "Device keys are still initializing. Please try again.";
+const DEVICE_KEYS_ERROR_MESSAGE = "Could not initialize local device keys.";
 const DEFAULT_SETTINGS_RELAY = "wss://relay.uqzera.net";
 
 let chatServicesStarted = false;
@@ -139,7 +134,14 @@ function resolveRelayUrl(): string | undefined {
   if (settingsUrl && settingsUrl !== DEFAULT_SETTINGS_RELAY) {
     return settingsUrl;
   }
-  return envUrl ?? settingsUrl;
+  if (envUrl) return envUrl;
+  if (
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+  ) {
+    return "ws://127.0.0.1:8080";
+  }
+  return settingsUrl;
 }
 
 function stopTransport(): void {
@@ -154,9 +156,9 @@ function stopTransport(): void {
   });
 }
 
-function isVaultOpen(): boolean {
-  const { isUnlocked, vaultKey, identity } = useVaultStore.getState();
-  return Boolean(isUnlocked && vaultKey && identity);
+function hasDeviceKeys(): boolean {
+  const { isReady, vaultKey, identity } = useVaultStore.getState();
+  return Boolean(isReady && vaultKey && identity);
 }
 
 function clearSensitiveMemoryState(): void {
@@ -180,7 +182,7 @@ async function storeDecryptedIncomingMessage(
   packet: SignedEnvelope,
   payload: ProtocolInnerPayload,
 ): Promise<void> {
-  if (!isVaultOpen()) {
+  if (!hasDeviceKeys()) {
     return;
   }
   const messageTimestamp = Number.isSafeInteger(packet.envelope.timestamp)
@@ -199,7 +201,7 @@ async function storeDecryptedIncomingMessage(
   };
 
   await sqliteStore.saveMessage(newMessage as any);
-  if (!isVaultOpen()) {
+  if (!hasDeviceKeys()) {
     return;
   }
 
@@ -211,7 +213,7 @@ async function storeDecryptedIncomingMessage(
     unreadCount: isActive ? 0 : chat.unreadCount + 1,
   };
   await sqliteStore.saveChat(updatedChat);
-  if (!isVaultOpen()) {
+  if (!hasDeviceKeys()) {
     return;
   }
 
@@ -234,8 +236,8 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
   if (!(await verifySignedEnvelope(packet))) {
     return;
   }
-  const { isUnlocked, vaultKey, identity } = useVaultStore.getState();
-  if (!isUnlocked || !vaultKey || !identity) {
+  const { vaultKey, identity } = useVaultStore.getState();
+  if (!vaultKey || !identity) {
     return;
   }
 
@@ -245,12 +247,12 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
   } catch {
     return;
   }
-  if (!isVaultOpen()) {
+  if (!hasDeviceKeys()) {
     return;
   }
 
   await initVaultSqlite();
-  if (!isVaultOpen()) {
+  if (!hasDeviceKeys()) {
     return;
   }
 
@@ -309,8 +311,8 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
 }
 
 function startTransportIfReady(): void {
-  const { isUnlocked, vaultKey, identity } = useVaultStore.getState();
-  if (!isUnlocked || !vaultKey || !identity) {
+  const { isReady, vaultKey, identity } = useVaultStore.getState();
+  if (!isReady || !vaultKey || !identity) {
     stopTransport();
     return;
   }
@@ -379,9 +381,13 @@ function startTransportIfReady(): void {
 }
 
 async function initVaultSqlite(): Promise<void> {
-  const { isUnlocked, vaultKey } = useVaultStore.getState();
-  if (!isUnlocked || !vaultKey) {
-    throw new Error(VAULT_LOCKED_MESSAGE);
+  let { vaultKey } = useVaultStore.getState();
+  if (!vaultKey) {
+    await useVaultStore.getState().initializeVault();
+    ({ vaultKey } = useVaultStore.getState());
+  }
+  if (!vaultKey) {
+    throw new Error(DEVICE_KEYS_ERROR_MESSAGE);
   }
   const passphrase = await sqliteStore.deriveSqlitePassphrase(vaultKey);
   await sqliteStore.initSqliteStore(passphrase);
@@ -393,7 +399,7 @@ async function ensureNotesDb(set: (partial: Partial<ChatState>) => void): Promis
     set({ error: null });
     return true;
   } catch {
-    set({ error: NOTE_UNLOCK_MESSAGE });
+    set({ error: NOTE_KEYS_LOADING_MESSAGE });
     return false;
   }
 }
@@ -432,12 +438,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   devices: [],
   toasts: [],
   globalSearch: "",
-  vaultModalOpen: false,
-  securityModalOpen: false,
-
   setGlobalSearch: (globalSearch) => set({ globalSearch }),
-  setVaultModalOpen: (vaultModalOpen) => set({ vaultModalOpen }),
-  setSecurityModalOpen: (securityModalOpen) => set({ securityModalOpen }),
   addToast: (toast) => set((state) => ({ toasts: [...state.toasts, toast] })),
 
   sidebarOpen: false,
@@ -981,7 +982,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await sqliteStore.saveNote(note);
       set((state) => ({ notes: [note, ...state.notes], activeNoteId: note.id }));
     } catch {
-      set({ error: NOTE_UNLOCK_MESSAGE });
+      set({ error: NOTE_KEYS_LOADING_MESSAGE });
     }
   },
   updateNote: async (id, updates: Partial<Omit<Note, 'id'>>) => {
@@ -997,7 +998,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await sqliteStore.saveNote(next);
       set((state) => ({ notes: state.notes.map((n) => (n.id === id ? next : n)) }));
     } catch {
-      set({ error: NOTE_UNLOCK_MESSAGE });
+      set({ error: NOTE_KEYS_LOADING_MESSAGE });
     }
   },
   deleteNote: async (id) => {
@@ -1009,7 +1010,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeNoteId: state.activeNoteId === id ? null : state.activeNoteId,
       }));
     } catch {
-      set({ error: NOTE_UNLOCK_MESSAGE });
+      set({ error: NOTE_KEYS_LOADING_MESSAGE });
     }
   },
 }));
@@ -1019,16 +1020,16 @@ registerMemoryKeyCleanup(() => {
 });
 
 useVaultStore.subscribe((state, prevState) => {
-  if (!state.isUnlocked && prevState.isUnlocked) {
+  if (!state.identity && prevState.identity) {
     clearSensitiveMemoryState();
     return;
   }
   if (
     chatServicesStarted &&
-    state.isUnlocked &&
+    state.isReady &&
     state.vaultKey &&
     state.identity &&
-    (!prevState.isUnlocked || prevState.identity !== state.identity)
+    (!prevState.isReady || prevState.identity !== state.identity)
   ) {
     startTransportIfReady();
   }
@@ -1038,7 +1039,7 @@ useSettingsStore.subscribe((state, prevState) => {
   if (
     chatServicesStarted &&
     state.relayUrl !== prevState.relayUrl &&
-    useVaultStore.getState().isUnlocked
+    useVaultStore.getState().isReady
   ) {
     startTransportIfReady();
   }

@@ -21,7 +21,6 @@ import {
   X,
 } from "lucide-react";
 import { useChatStore } from "../../store/useChatStore";
-import { useSettingsStore } from "../../store/useSettingsStore";
 import ContextMenu from "../ui/ContextMenu";
 
 const FOLDERS_STORAGE_KEY = "uqzera.notes.folders";
@@ -83,18 +82,14 @@ function triggerDownload(filename: string, content: string, mimeType: string): v
   URL.revokeObjectURL(url);
 }
 
-function renderInlineFormatting(text: string, isLight: boolean): React.ReactNode[] {
+function renderInlineFormatting(text: string): React.ReactNode[] {
   const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g);
   return tokens.map((token, index) => {
     if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
       return (
         <code
           key={index}
-          className={`rounded border px-1.5 py-0.5 font-mono text-xs ${
-            isLight
-              ? "border-[#E5E7EB] bg-white text-[#0F766E]"
-              : "border-white/[0.08] bg-[#121824] text-[#10B981]"
-          }`}
+          className="rounded border border-[var(--border)] bg-[var(--code-bg)] px-1.5 py-0.5 font-mono text-xs text-[var(--accent)]"
         >
           {token.slice(1, -1)}
         </code>
@@ -119,7 +114,6 @@ function renderInlineFormatting(text: string, isLight: boolean): React.ReactNode
 }
 
 export default function PrivateNotesView() {
-  const theme = useSettingsStore((s) => s.theme);
   const notes = useChatStore((s) => s.notes);
   const error = useChatStore((s) => s.error);
   const activeNoteId = useChatStore((s) => s.activeNoteId);
@@ -413,24 +407,24 @@ export default function PrivateNotesView() {
     );
   };
 
-  const isLight = theme === "light";
-  const canvasBg = isLight ? "bg-[#F3F4F6]" : "bg-[#0A0D14]";
-  const surfaceBg = isLight ? "bg-white" : "bg-[#121824]";
-  const barBg = isLight ? "bg-white" : "bg-[#0A0D14]";
-  const codeBlockBg = isLight ? "bg-[#F8F9FB]" : "bg-[#121824]";
-  const borderColor = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-[#6B7280]";
-  const accentText = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#0F766E]/10" : "bg-[#10B981]/10";
-  const hoverBg = isLight ? "hover:bg-[#F3F4F6]" : "hover:bg-white/[0.05]";
-  const hairlineCta = isLight
-    ? "border-[#E5E7EB] bg-white text-[#111827] hover:border-[#0F766E]/40 hover:bg-[#0F766E]/10"
-    : "border-white/[0.08] bg-[#121824] text-[#F3F4F6] hover:border-[#10B981]/40 hover:bg-[#10B981]/10";
-  const primaryBtn = isLight
-    ? "bg-[#0F766E] text-white hover:bg-[#0D6560]"
-    : "bg-[#10B981] text-[#080C14] hover:bg-[#059669]";
+  const canvasBg = "bg-[var(--canvas)]";
+  const surfaceBg = "bg-[var(--surface)]";
+  const subtleBg = "bg-[var(--surface-subtle)]";
+  const barBg = "bg-[var(--sidebar)]";
+  const codeBlockBg = "bg-[var(--code-bg)]";
+  const borderColor = "border-[var(--border)]";
+  const borderStrong = "border-[var(--border-strong)]";
+  const textPrimary = "text-[var(--text-primary)]";
+  const textBody = "text-[var(--text-body)]";
+  const textSecondary = "text-[var(--text-secondary)]";
+  const textMuted = "text-[var(--text-muted)]";
+  const accentText = "text-[var(--accent)]";
+  const accentBg = "bg-[var(--selected)]";
+  const hoverBg = "hover:bg-[var(--hover)]";
+  const hairlineCta =
+    "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--hover)]";
+  const primaryBtn =
+    "bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)]";
 
   const renderMarkdown = (content: string) => {
     const lines = content.split("\n");
@@ -488,10 +482,10 @@ export default function PrivateNotesView() {
               type="checkbox"
               checked={checked}
               readOnly
-              className={`mt-1 h-4 w-4 rounded ${isLight ? "accent-[#0F766E]" : "accent-[#10B981]"}`}
+              className="mt-1 h-4 w-4 rounded accent-[var(--accent)]"
             />
-            <span className={`text-sm ${checked ? `line-through ${textMuted}` : textPrimary}`}>
-              {renderInlineFormatting(checklistMatch[2], isLight)}
+            <span className={`text-sm ${checked ? `line-through ${textMuted}` : textBody}`}>
+              {renderInlineFormatting(checklistMatch[2])}
             </span>
           </div>,
         );
@@ -500,7 +494,7 @@ export default function PrivateNotesView() {
       if (line.startsWith("# ")) {
         blocks.push(
           <h1 key={i} className={`mt-2 mb-1 text-xl font-semibold ${textPrimary}`}>
-            {renderInlineFormatting(line.slice(2), isLight)}
+            {renderInlineFormatting(line.slice(2))}
           </h1>,
         );
         return;
@@ -508,14 +502,14 @@ export default function PrivateNotesView() {
       if (line.startsWith("## ")) {
         blocks.push(
           <h2 key={i} className={`mt-2 mb-1 text-base font-semibold ${textPrimary}`}>
-            {renderInlineFormatting(line.slice(3), isLight)}
+            {renderInlineFormatting(line.slice(3))}
           </h2>,
         );
         return;
       }
       blocks.push(
-        <p key={i} className={`text-sm leading-relaxed ${textPrimary}`}>
-          {line ? renderInlineFormatting(line, isLight) : "\u00A0"}
+        <p key={i} className={`text-sm leading-relaxed ${textBody}`}>
+          {line ? renderInlineFormatting(line) : "\u00A0"}
         </p>,
       );
     });
@@ -633,7 +627,7 @@ export default function PrivateNotesView() {
                   onChange={(e) => setNewFolderName(e.target.value)}
                   maxLength={32}
                   placeholder="New folder name..."
-                  className={`min-w-0 flex-1 rounded-lg border ${borderColor} ${canvasBg} px-2.5 py-1.5 text-xs ${textPrimary} placeholder:text-[#6B7280] outline-none`}
+                  className={`min-w-0 flex-1 rounded-lg border ${borderStrong} ${surfaceBg} px-2.5 py-1.5 text-xs ${textPrimary} placeholder:text-[var(--text-secondary)] outline-none`}
                 />
                 <button
                   type="submit"
@@ -648,14 +642,14 @@ export default function PrivateNotesView() {
                   {folderState.folders.map((folder) => (
                     <span
                       key={folder}
-                      className={`inline-flex items-center gap-1 rounded-md border ${borderColor} ${canvasBg} px-2 py-0.5 text-xs ${textSecondary}`}
+                      className={`inline-flex items-center gap-1 rounded-md border ${borderColor} ${subtleBg} px-2 py-0.5 text-xs ${textSecondary}`}
                     >
                       {folder}
                       <button
                         type="button"
                         aria-label={`Remove folder ${folder}`}
                         onClick={() => handleDeleteFolder(folder)}
-                        className={`${textMuted} hover:text-red-400`}
+                        className={`${textMuted} hover:text-[var(--danger)]`}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -734,7 +728,7 @@ export default function PrivateNotesView() {
                     aria-label="Assign note folder"
                     value={folderState.assignments[currentNote.id] ?? ""}
                     onChange={(e) => handleAssignFolder(e.target.value)}
-                    className={`rounded-lg border ${borderColor} ${surfaceBg} px-2.5 py-1.5 text-xs ${textSecondary} outline-none`}
+                    className={`rounded-lg border ${borderStrong} ${surfaceBg} px-2.5 py-1.5 text-xs ${textSecondary} outline-none`}
                   >
                     <option value="">No folder</option>
                     {folderState.folders.map((folder) => (
@@ -770,7 +764,7 @@ export default function PrivateNotesView() {
                     <button
                       type="button"
                       onClick={handleDelete}
-                      className="rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                      className="rounded-lg bg-[var(--danger-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:opacity-90"
                     >
                       Confirm
                     </button>
@@ -787,7 +781,7 @@ export default function PrivateNotesView() {
                     type="button"
                     aria-label="Delete note"
                     onClick={() => setConfirmDelete(true)}
-                    className={`rounded-lg border p-1.5 transition ${hairlineCta} hover:text-red-400`}
+                    className={`rounded-lg border p-1.5 transition ${hairlineCta} hover:text-[var(--danger)] hover:bg-[var(--danger-bg)]`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -912,7 +906,7 @@ export default function PrivateNotesView() {
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 placeholder="Untitled"
-                className={`w-full bg-transparent text-2xl font-semibold focus:outline-none placeholder:text-[#6B7280] ${textPrimary}`}
+                className={`w-full bg-transparent text-2xl font-semibold focus:outline-none placeholder:text-[var(--text-secondary)] ${textPrimary}`}
               />
               <div className={`my-4 border-b ${borderColor}`} />
               {editMode ? (
@@ -922,7 +916,7 @@ export default function PrivateNotesView() {
                   value={body}
                   onChange={(event) => setBody(event.target.value)}
                   placeholder="Write Markdown notes... Use ``` for JetBrains Mono code blocks."
-                  className={`min-h-[240px] w-full flex-1 resize-none bg-transparent font-mono text-sm leading-relaxed focus:outline-none placeholder:text-[#6B7280] ${textPrimary}`}
+                  className={`min-h-[240px] w-full flex-1 resize-none bg-transparent font-mono text-sm leading-relaxed focus:outline-none placeholder:text-[var(--text-secondary)] ${textPrimary}`}
                   spellCheck={false}
                 />
               ) : (

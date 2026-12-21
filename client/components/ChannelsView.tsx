@@ -36,16 +36,16 @@ export function ChannelsView() {
   }, [addChannel, showToast]);
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#0A0D14] p-6">
+    <div className="flex h-full w-full flex-col bg-[var(--canvas)] p-6">
       <div className="mb-8 flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-[#F3F4F6]">Channels</h1>
-          <p className="mt-1 text-xs text-[#9CA3AF]">Encrypted broadcast networks</p>
+          <h1 className="text-xl font-semibold text-[var(--text-primary)]">Channels</h1>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">Encrypted broadcast networks</p>
         </div>
         <button
           type="button"
           onClick={handleCreate}
-          className="flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2 text-sm font-semibold text-[#080C14] transition hover:bg-[#34D399]"
+          className="flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--on-accent)] transition hover:bg-[var(--accent-hover)]"
         >
           <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
           Create Channel
@@ -54,11 +54,11 @@ export function ChannelsView() {
 
       {channels.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center text-center">
-          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#121824] text-[#10B981]">
+          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)]">
             <Radio className="h-7 w-7" strokeWidth={1.6} aria-hidden="true" />
           </div>
-          <p className="text-base font-semibold text-[#F3F4F6]">No active channels</p>
-          <p className="mt-2 max-w-xs text-sm text-[#9CA3AF]">
+          <p className="text-base font-semibold text-[var(--text-primary)]">No active channels</p>
+          <p className="mt-2 max-w-xs text-sm text-[var(--text-muted)]">
             Join or create a channel to begin broadcasting end-to-end encrypted updates.
           </p>
         </div>
@@ -67,15 +67,15 @@ export function ChannelsView() {
           {channels.map((ch) => (
             <div
               key={ch.id}
-              className="rounded-2xl border border-white/[0.08] bg-[#121824] p-4 transition hover:border-[#10B981]/30"
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 transition hover:border-[var(--accent)]/30"
             >
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-[#080C14] text-[#10B981]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--canvas)] text-[var(--accent)]">
                   <Radio className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-[#F3F4F6]">{ch.name}</h3>
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-[#9CA3AF]">
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">{ch.name}</h3>
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                     {ch.category}
                   </p>
                 </div>

@@ -204,6 +204,11 @@ export async function middleware(request: NextRequest) {
     });
   }
 
+  const isLoopbackHost =
+    request.nextUrl.hostname === "localhost" ||
+    request.nextUrl.hostname === "127.0.0.1" ||
+    request.nextUrl.hostname === "::1";
+
   // CSP in production: allow self, Next.js static/RSC inline hydration scripts,
   // and WebAssembly (libsodium + sql.js); connect to Supabase and relay.
   const cspDirectives = isProduction
@@ -212,13 +217,15 @@ export async function middleware(request: NextRequest) {
         "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: https:",
-        "connect-src 'self' https: wss:",
+        isLoopbackHost
+          ? "connect-src 'self' https: wss: ws://localhost:* ws://127.0.0.1:*"
+          : "connect-src 'self' https: wss:",
         "font-src 'self'",
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
         "frame-ancestors 'none'",
-        "upgrade-insecure-requests",
+        ...(isLoopbackHost ? [] : ["upgrade-insecure-requests"]),
       ].join("; ")
     : "";
 

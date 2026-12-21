@@ -35,14 +35,14 @@ export default function Modal({
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-scrim)]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
         >
           <motion.div
-            className={`${cs} w-full rounded-2xl bg-surface-container border border-hairline shadow-2xl ${className}`}
+            className={`${cs} w-full rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-menu)] text-[var(--text-primary)] ${className}`}
             onClick={(e) => e.stopPropagation()}
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -51,14 +51,14 @@ export default function Modal({
             {...props}
           >
             {(title || description) && (
-              <div className="border-b border-hairline px-6 py-4">
+              <div className="border-b border-[var(--border)] px-6 py-4">
                 {title && (
-                  <h2 className="text-lg font-semibold text-on-surface">
+                  <h2 className="text-lg font-semibold text-[var(--text-primary)]">
                     {title}
                   </h2>
                 )}
                 {description && (
-                  <p className="mt-1 text-sm text-on-surface-variant">
+                  <p className="mt-1 text-sm text-[var(--text-secondary)]">
                     {description}
                   </p>
                 )}

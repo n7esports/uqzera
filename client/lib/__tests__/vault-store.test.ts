@@ -2,7 +2,6 @@
 import "fake-indexeddb/auto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { database } from "../vault";
-import { startAutoLockTimer } from "../lockSettings";
 
 let useVaultStore!: typeof import("../../store/useVaultStore").useVaultStore;
 
@@ -33,12 +32,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  vi.useRealTimers();
   useVaultStore.setState({
-    isUnlocked: false,
-    vaultExists: false,
-    sessionRestored: false,
-    sessionRestoreError: null,
+    isReady: false,
+    initError: null,
     vaultKey: null,
     identity: null,
     profile: null,
@@ -49,34 +45,32 @@ afterEach(async () => {
 
 afterAll(() => database.close());
 
-describe("vault store", () => {
-  it("defaults auto-lock off and background locking on", () => {
-    expect(useVaultStore.getState().autoLockMinutes).toBe(0);
-    expect(useVaultStore.getState().lockOnBackground).toBe(true);
+describe("device identity store", () => {
+  it("starts uninitialized with no lock flags", () => {
+    const state = useVaultStore.getState();
+    expect(state.isReady).toBe(false);
+    expect(state.initError).toBeNull();
+    expect("isUnlocked" in state).toBe(false);
+    expect("lockVault" in state).toBe(false);
   });
 
   it("seamlessly initializes and persists a device identity on first open", async () => {
     await useVaultStore.getState().initializeVault();
 
-    expect(useVaultStore.getState().vaultExists).toBe(true);
-    expect(useVaultStore.getState().isUnlocked).toBe(true);
+    expect(useVaultStore.getState().isReady).toBe(true);
     expect(useVaultStore.getState().identity).not.toBeNull();
+    expect(useVaultStore.getState().vaultKey).not.toBeNull();
     expect(await database.vault.get("primary")).toBeDefined();
   });
 
-  it("auto-locks after the selected interval and clears the in-memory key", () => {
-    vi.useFakeTimers();
+  it("clears and zeroes in-memory keys on clearMemoryKeys", () => {
     const key = new Uint8Array(32).fill(7);
-    useVaultStore.setState({ isUnlocked: true, vaultKey: key });
-    const cancel = startAutoLockTimer(() => useVaultStore.getState().lockVault(), 15);
+    useVaultStore.setState({ isReady: true, vaultKey: key });
 
-    vi.advanceTimersByTime(15 * 60_000 - 1);
-    expect(useVaultStore.getState().isUnlocked).toBe(true);
-    vi.advanceTimersByTime(1);
+    useVaultStore.getState().clearMemoryKeys();
 
-    expect(useVaultStore.getState().isUnlocked).toBe(false);
+    expect(useVaultStore.getState().isReady).toBe(false);
     expect(useVaultStore.getState().vaultKey).toBeNull();
     expect([...key].every((byte) => byte === 0)).toBe(true);
-    cancel();
   });
 });

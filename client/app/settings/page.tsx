@@ -1,38 +1,48 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import IconRail from "@/components/shell/IconRail";
+import MobileBottomBar from "@/components/shell/MobileBottomBar";
 import { SettingsSidebar } from "@/components/settings/SettingsSidebar";
 import { SettingsView, type SettingsSection } from "@/components/SettingsView";
-import { useSettingsStore } from "@/store/useSettingsStore";
 
-export default function SettingsPage() {
-  const [section, setSection] = useState<SettingsSection | null>(null);
-  const theme = useSettingsStore((s) => s.theme);
+const VALID_SECTIONS = new Set<SettingsSection>([
+  "linked-devices",
+  "account",
+  "appearance",
+  "notifications",
+  "privacy",
+  "terms",
+  "legal",
+]);
+
+function SettingsPageInner() {
   const router = useRouter();
-  const isLight = theme === "light";
+  const searchParams = useSearchParams();
+  const [section, setSection] = useState<SettingsSection | null>(null);
+
+  useEffect(() => {
+    const param = searchParams?.get("section") as SettingsSection | null;
+    if (param && VALID_SECTIONS.has(param)) {
+      setSection(param);
+    }
+  }, [searchParams]);
 
   return (
-    <div
-      className={`flex h-[100dvh] w-full flex-col overflow-hidden md:flex-row ${
-        isLight ? "bg-[#F8F9FB]" : "bg-[#080C14]"
-      }`}
-    >
-      {/* Left Icon Rail (3-pane shell) */}
+    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--canvas)] md:flex-row">
+      {/* Left Icon Rail (3-pane shell, self-routing) */}
       <IconRail
-        onOpenContacts={() => router.push("/chats")}
-        onOpenGuide={() => router.push("/chats")}
         onOpenSettings={() => setSection(null)}
-        onOpenIdentity={() => setSection("account")}
-        className="hidden md:flex w-16 shrink-0"
+        onOpenAccount={() => setSection("account")}
+        className="hidden w-16 shrink-0 md:flex"
       />
 
       {/* Middle Settings Sidebar */}
       <div
         className={`${
           section ? "hidden md:flex" : "flex"
-        } h-full w-full shrink-0 md:w-80`}
+        } min-h-0 flex-1 shrink-0 bg-[var(--sidebar)] md:h-full md:w-80 md:flex-none`}
       >
         <SettingsSidebar active={section} onSelect={setSection} />
       </div>
@@ -41,9 +51,7 @@ export default function SettingsPage() {
       <main
         className={`${
           section ? "flex" : "hidden md:flex"
-        } min-h-0 min-w-0 flex-1 overflow-hidden ${
-          isLight ? "bg-white" : "bg-[#0A0D14]"
-        }`}
+        } min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--canvas)] pb-0`}
       >
         <SettingsView
           section={section}
@@ -52,6 +60,20 @@ export default function SettingsPage() {
           onClose={() => router.push("/chats")}
         />
       </main>
+
+      {/* Mobile Bottom Bar (hidden when inspecting an open section so Back is uncluttered) */}
+      <MobileBottomBar
+        hidden={section !== null}
+        onOpenSettings={() => setSection(null)}
+      />
     </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <Suspense fallback={<div className="h-[100dvh] w-full bg-[var(--canvas)]" />}>
+      <SettingsPageInner />
+    </Suspense>
   );
 }

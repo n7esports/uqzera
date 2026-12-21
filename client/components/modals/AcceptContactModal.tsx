@@ -46,9 +46,9 @@ export default function AcceptContactModal({
   return (
     <section
       aria-label="Accept Contact"
-      className="fixed inset-0 z-40 flex h-full w-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]"
+      className="fixed inset-0 z-40 flex h-full w-full flex-col bg-[var(--canvas)] text-[var(--text-primary)]"
     >
-      <header className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-sidebar)] px-6 py-4">
+      <header className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--sidebar)] px-6 py-4">
         <div className="flex items-center gap-2.5">
           <UserCheck className="h-5 w-5 text-[var(--accent)]" />
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -59,14 +59,14 @@ export default function AcceptContactModal({
           type="button"
           onClick={onClose}
           aria-label="Close"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--text-primary)]"
         >
           <X className="h-4 w-4" />
         </button>
       </header>
 
       <div className="flex flex-1 items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 space-y-4">
+        <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
           <p className="text-xs text-[var(--text-secondary)]">
             New chat request from{" "}
             <code className="font-mono text-[var(--text-primary)]">
@@ -82,7 +82,7 @@ export default function AcceptContactModal({
               maxLength={40}
               onChange={(e) => setNickname(e.target.value)}
               placeholder="How you know them"
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-app)] px-3 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
           </label>
           {error && <p className="text-xs text-[var(--danger)]">{error}</p>}
@@ -90,7 +90,7 @@ export default function AcceptContactModal({
             type="button"
             onClick={() => void handleSave()}
             disabled={saving}
-            className="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--text-inverse)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60"
+            className="w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60"
           >
             {saving ? "Saving..." : "Save Contact"}
           </button>

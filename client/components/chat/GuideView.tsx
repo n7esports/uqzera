@@ -107,18 +107,18 @@ export default function GuideView({
 }: GuideViewProps) {
   const guideActive = useChatStore((s) => s.guideActive);
 
-  const canvasBg = "bg-[var(--bg-app)]";
-  const cardBg = "bg-[var(--bg-panel)]";
+  const canvasBg = "bg-[var(--canvas)]";
+  const cardBg = "bg-[var(--surface)]";
   const cardBorder = "border-[var(--border)]";
   const textPrimary = "text-[var(--text-primary)]";
   const textSecondary = "text-[var(--text-secondary)]";
   const textMuted = "text-[var(--text-muted)]";
   const accent = "text-[var(--accent)]";
-  const accentBg = "bg-[var(--accent-subtle)]";
-  const accentBorder = "border-[var(--accent)]/30";
-  const hoverBg = "hover:bg-[var(--bg-hover)] hover:border-[var(--accent)]/30";
+  const accentBg = "bg-[var(--selected)]";
+  const accentBorder = "border-[var(--bubble-out-border)]";
+  const hoverBg = "hover:bg-[var(--hover)] hover:border-[var(--bubble-out-border)]";
   const ctaClass =
-    "bg-[var(--accent)] text-[var(--text-inverse)] hover:bg-[var(--accent-hover)]";
+    "bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)]";
 
   const actions: Record<string, () => void> = {
     onOpenChats,

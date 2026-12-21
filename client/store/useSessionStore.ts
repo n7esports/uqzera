@@ -12,7 +12,7 @@ interface SessionState {
   lastSeen: number;
   setLastSeen: (_time: number) => void;
 
-  // Dynamic session key material (real X25519 / Ed25519 keys, hydrated from unlocked vault)
+  // Dynamic session key material (real X25519 / Ed25519 keys, hydrated from device identity)
   sessionEncryptionKey: Uint8Array | null;
   sessionSigningKey: Uint8Array | null;
   sessionEncryptionPubKey: Uint8Array | null;
@@ -80,8 +80,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   hydrateFromVault: () => {
     if (typeof window === "undefined") return;
-    const { isUnlocked, identity } = useVaultStore.getState();
-    if (isUnlocked && identity) {
+    const { identity } = useVaultStore.getState();
+    if (identity) {
       const current = get();
       clearPrivateKeys(current);
       set({
@@ -109,12 +109,12 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   initializeSessionKeys: async () => {
     if (typeof window === "undefined") return;
-    let { isUnlocked, identity } = useVaultStore.getState();
-    if (!isUnlocked || !identity) {
+    let { identity } = useVaultStore.getState();
+    if (!identity) {
       await useVaultStore.getState().initializeVault();
-      ({ isUnlocked, identity } = useVaultStore.getState());
+      ({ identity } = useVaultStore.getState());
     }
-    if (isUnlocked && identity) {
+    if (identity) {
       get().hydrateFromVault();
       return;
     }
@@ -168,9 +168,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 }));
 
-// Keep session keys synchronized with the vault lifecycle (one-way import).
+// Keep session keys synchronized with the device identity store (one-way import).
 useVaultStore.subscribe((state, prevState) => {
-  if (state.isUnlocked !== prevState.isUnlocked || state.identity !== prevState.identity) {
+  if (state.isReady !== prevState.isReady || state.identity !== prevState.identity) {
     useSessionStore.getState().hydrateFromVault();
   }
 });

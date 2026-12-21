@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ChangeEvent } from "react";
+import { useRouter } from "next/navigation";
 import BoxQRCode from "../icons/BoxQRCode";
 import IconCheck from "../icons/IconCheck";
 import IconCopy from "../icons/IconCopy";
@@ -15,6 +16,9 @@ import {
 } from "../../store/useProfileStore";
 import { useSettingsStore } from "../../store/useSettingsStore";
 import { useVaultStore } from "../../store/useVaultStore";
+import { wipeVaultDatabase } from "../../lib/vault";
+
+import { buildShareId } from "../../lib/shareId";
 
 type ToastPayload = {
   id: string;
@@ -22,25 +26,12 @@ type ToastPayload = {
   type?: "success" | "info" | "warning";
 };
 
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function buildShareId(
-  identity: { encryptionPublicKey: Uint8Array; signingPublicKey?: Uint8Array } | null
-): string {
-  if (!identity) return "";
-  if (identity.signingPublicKey && identity.signingPublicKey.length > 0) {
-    return `uqz1.${bytesToHex(identity.encryptionPublicKey)}${bytesToHex(identity.signingPublicKey)}`;
-  }
-  return `uqz1.${bytesToHex(identity.encryptionPublicKey)}`;
-}
-
 export default function AccountSettings({
   showToast,
 }: {
   showToast?: (_toast: ToastPayload) => void;
 }) {
+  const router = useRouter();
   const {
     displayName,
     bio,
@@ -182,14 +173,20 @@ export default function AccountSettings({
     }
   };
 
-  const handleConfirmReset = () => {
+  const handleConfirmReset = async () => {
+    try {
+      await wipeVaultDatabase();
+    } catch {
+      // continue clearing local profile/settings even if DB deletion fails
+    }
     resetProfile();
-    setSettingsUsername("Anonymous");
+    setSettingsUsername("");
     setSettingsBio("");
     setSettingsAvatar(null);
     setAvatarError(null);
     setConfirmResetOpen(false);
-    notify("Local profile reset to defaults", "info");
+    notify("Local profile and vault reset", "info");
+    router.replace("/chats");
   };
 
   return (
@@ -270,7 +267,7 @@ export default function AccountSettings({
                 style={{
                   backgroundColor: "var(--accent)",
                   borderColor: "var(--accent)",
-                  color: "#FFFFFF",
+                  color: "var(--on-accent)",
                 }}
               >
                 <CameraIcon size={14} />
@@ -299,7 +296,7 @@ export default function AccountSettings({
             </p>
 
             {avatarError && (
-              <p className="text-xs font-medium text-red-400" role="alert">
+              <p className="text-xs font-medium text-[var(--danger)]" role="alert">
                 {avatarError}
               </p>
             )}
@@ -435,7 +432,7 @@ export default function AccountSettings({
                   style={{
                     backgroundColor: "var(--accent)",
                     borderColor: "var(--accent)",
-                    color: "#FFFFFF",
+                    color: "var(--on-accent)",
                   }}
                 >
                   {copiedId ? <IconCheck size={14} /> : <IconCopy size={14} />}
@@ -465,8 +462,8 @@ export default function AccountSettings({
               color: "var(--text-muted)",
             }}
           >
-            Unlock your local vault to view and copy your deterministic{" "}
-            <code className="font-mono">uqz1.*</code> Share ID.
+            Preparing your deterministic{" "}
+            <code className="font-mono">uqz1.*</code> Share ID…
           </div>
         )}
       </section>
@@ -489,7 +486,7 @@ export default function AccountSettings({
           className="mt-0.5 text-xs"
           style={{ color: "var(--text-muted)" }}
         >
-          Export a local JSON backup or reset your profile fields on this device.
+          Export a local JSON backup or reset your profile fields and local vault on this device.
         </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -512,7 +509,7 @@ export default function AccountSettings({
             <button
               type="button"
               onClick={() => setConfirmResetOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-400 transition hover:bg-red-500/20"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] px-3 py-1.5 text-xs font-medium text-[var(--danger)] transition hover:opacity-90"
             >
               <DeleteForMeIcon size={14} />
               Reset Local Profile
@@ -531,24 +528,24 @@ export default function AccountSettings({
 
         {confirmResetOpen && (
           <div
-            className="mt-4 rounded-xl border border-red-500/35 bg-red-500/10 p-3.5"
+            className="mt-4 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] p-3.5"
             role="region"
             aria-label="Confirm local profile reset"
           >
-            <p className="text-xs font-medium text-red-400">
-              Reset display name, bio, and profile photo to local defaults?
+            <p className="text-xs font-medium text-[var(--danger)]">
+              Reset display name, bio, profile photo, and wipe local vault database?
             </p>
             <p
               className="mt-1 text-xs"
               style={{ color: "var(--text-muted)" }}
             >
-              This only clears local profile metadata. Your cryptographic vault keys remain intact.
+              This permanently clears your local vault database and profile metadata on this device.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleConfirmReset}
-                className="rounded-xl border border-red-500/50 bg-red-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-red-600"
+                className="rounded-xl border border-[var(--danger)] bg-[var(--danger)] px-3 py-1.5 text-xs font-medium text-[var(--on-accent)] transition hover:opacity-90"
               >
                 Confirm Reset
               </button>

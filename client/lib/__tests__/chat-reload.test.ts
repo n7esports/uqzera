@@ -25,7 +25,7 @@ function createMemoryStorage() {
   };
 }
 
-describe("chat persistence across reload with vault DEK", () => {
+describe("chat persistence across reload with device DEK", () => {
   beforeEach(async () => {
     vi.stubGlobal("localStorage", createMemoryStorage());
     await sqliteStore.clearStore();
@@ -37,7 +37,7 @@ describe("chat persistence across reload with vault DEK", () => {
       error: null,
     });
     useVaultStore.setState({
-      isUnlocked: false,
+      isReady: false,
       vaultKey: null,
       identity: null,
     });
@@ -46,7 +46,7 @@ describe("chat persistence across reload with vault DEK", () => {
   afterEach(async () => {
     await sqliteStore.clearStore();
     useVaultStore.setState({
-      isUnlocked: false,
+      isReady: false,
       vaultKey: null,
       identity: null,
     });
@@ -55,7 +55,7 @@ describe("chat persistence across reload with vault DEK", () => {
 
   it("saves, closes, reloads, and decrypts chats and messages with the same DEK", async () => {
     const dek = new Uint8Array(32).fill(42);
-    useVaultStore.setState({ isUnlocked: true, vaultKey: dek });
+    useVaultStore.setState({ isReady: true, vaultKey: dek });
 
     const chat = await useChatStore.getState().addContact("Alice", "alice-pub-key");
     await useChatStore.getState().sendMessage(chat.id, {
@@ -77,7 +77,7 @@ describe("chat persistence across reload with vault DEK", () => {
     expect(persisted).not.toContain("Alice");
     expect(persisted).not.toContain("hello across reload");
 
-    // Reopen using the same vault DEK and confirm chat + message decrypt.
+    // Reopen using the same device DEK and confirm chat + message decrypt.
     await useChatStore.getState().loadChats();
     expect(useChatStore.getState().error).toBeNull();
     const reloadedChats = useChatStore.getState().chats;

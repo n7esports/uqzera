@@ -35,11 +35,26 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function createDefaultTokenProvider(): RelayTokenProvider | null {
+function isLoopbackWsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "ws:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function createDefaultTokenProvider(getUrl: () => string): RelayTokenProvider | null {
   if (typeof window === "undefined" || typeof fetch !== "function") {
     return null;
   }
   return async () => {
+    if (isLoopbackWsUrl(getUrl())) {
+      return null;
+    }
     const response = await fetch("/api/relay/token", {
       method: "POST",
       credentials: "same-origin",
@@ -86,7 +101,7 @@ export class WebSocketRelayClient implements RelayClient {
   ) {
     this.url = url.trim();
     this.signer = options.signer ?? null;
-    this.tokenProvider = options.tokenProvider ?? createDefaultTokenProvider();
+    this.tokenProvider = options.tokenProvider ?? createDefaultTokenProvider(() => this.url);
     this.status = this.url ? "disconnected" : "offline";
     if (this.url) void this.connect(this.url).catch(() => {});
   }

@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   Wifi,
   Copy,
@@ -29,6 +28,8 @@ import {
 } from "lucide-react";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useVaultStore } from "../store/useVaultStore";
+import { useTheme } from "./providers/ThemeProvider";
+import { buildShareId } from "../lib/shareId";
 import BoxQRCode from "./icons/BoxQRCode";
 import {
   TermsContent,
@@ -56,10 +57,8 @@ export function SettingsView({
   onClose?: () => void;
   onBack?: () => void;
 }) {
-  const router = useRouter();
+  const { theme, setTheme } = useTheme();
   const {
-    theme,
-    setTheme,
     density,
     setDensity,
     corners,
@@ -90,7 +89,7 @@ export function SettingsView({
     setAvatarDataUrl,
   } = useSettingsStore();
 
-  const { identity, setProfile, exportIdentity, importIdentity, lockVault } =
+  const { identity, setProfile, exportIdentity, importIdentity } =
     useVaultStore();
 
   const [copied, setCopied] = useState(false);
@@ -103,25 +102,20 @@ export function SettingsView({
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
 
-  const publicID = identity
-    ? `uqz1.${Array.from(identity.encryptionPublicKey)
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("")}`
-    : "";
+  const publicID = buildShareId(identity);
 
-  const isLight = theme === "light";
-  const bgPrimary = isLight ? "bg-white" : "bg-[#0A0D14]";
-  const bgPanel = isLight ? "bg-[#F8F9FB]" : "bg-[#121824]";
-  const bgInput = isLight ? "bg-[#F8F9FB]" : "bg-[#121824]";
-  const borderColor = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-gray-100";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-gray-300";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-gray-400";
-  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#0F766E]/10" : "bg-[#10B981]/10";
-  const accentHover = isLight ? "hover:bg-[#0D6560]" : "hover:bg-[#059669]";
-  const accentSolid = isLight ? "bg-[#0F766E] text-white" : "bg-[#10B981] text-[#080C14]";
-  const hoverBg = isLight ? "hover:bg-slate-50" : "hover:bg-white/5";
+  const bgPrimary = "bg-[var(--canvas)]";
+  const bgPanel = "bg-[var(--surface)]";
+  const bgInput = "bg-[var(--surface)]";
+  const borderColor = "border-[var(--border)]";
+  const textPrimary = "text-[var(--text-primary)]";
+  const textSecondary = "text-[var(--text-secondary)]";
+  const textMuted = "text-[var(--text-muted)]";
+  const accent = "text-[var(--accent)]";
+  const accentBg = "bg-[var(--accent-tint)]";
+  const accentHover = "hover:bg-[var(--accent-hover)]";
+  const accentSolid = "bg-[var(--accent)] text-[var(--on-accent)]";
+  const hoverBg = "hover:bg-[var(--hover)]";
 
   const handleCopy = async (text: string) => {
     try {
@@ -175,11 +169,6 @@ export function SettingsView({
     setAvatarDataUrl(avatarPreview);
     setAvatarFile(null);
     setAvatarPreview(null);
-  };
-
-  const handleSignOut = () => {
-    lockVault();
-    router.replace("/chats");
   };
 
   const deviceModel =
@@ -289,7 +278,7 @@ export function SettingsView({
       <div className="flex flex-col items-center gap-4">
         <div className="relative">
           <div
-            className={`h-24 w-24 rounded-full overflow-hidden border-2 border-[#10B981] flex items-center justify-center ${bgPanel}`}
+            className={`h-24 w-24 rounded-full overflow-hidden border-2 border-[var(--accent)] flex items-center justify-center ${bgPanel}`}
           >
             {avatarPreview || avatarDataUrl ? (
               <Image
@@ -314,7 +303,7 @@ export function SettingsView({
               className="sr-only"
             />
             <div
-              className={`h-8 w-8 rounded-full ${accentSolid} flex items-center justify-center shadow-lg border-2 border-[#0A0D14]`}
+              className={`h-8 w-8 rounded-full ${accentSolid} flex items-center justify-center shadow-lg border-2 border-[var(--canvas)]`}
             >
               <Edit2 className="h-4 w-4" />
             </div>
@@ -341,7 +330,7 @@ export function SettingsView({
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           maxLength={40}
-          className={`w-full rounded-lg border ${borderColor} ${bgInput} px-3 py-2 text-sm ${textPrimary} placeholder:text-gray-500 outline-none focus:border-[#10B981]`}
+          className={`w-full rounded-lg border ${borderColor} ${bgInput} px-3 py-2 text-sm ${textPrimary} placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]`}
           placeholder="Enter your display name"
         />
       </div>
@@ -354,7 +343,7 @@ export function SettingsView({
           onChange={(e) => setBio(e.target.value)}
           maxLength={160}
           rows={3}
-          className={`w-full rounded-lg border ${borderColor} ${bgInput} px-3 py-2 text-sm ${textPrimary} placeholder:text-gray-500 outline-none focus:border-[#10B981] resize-none`}
+          className={`w-full rounded-lg border ${borderColor} ${bgInput} px-3 py-2 text-sm ${textPrimary} placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)] resize-none`}
           placeholder="Add a short bio..."
         />
         <p className={`font-mono text-xs ${textMuted} text-right`}>
@@ -384,7 +373,7 @@ export function SettingsView({
           >
             <QrCode className={`h-5 w-5 ${accent} flex-shrink-0 mt-0.5`} />
             <code className={`flex-1 font-mono text-xs break-all ${textPrimary}`}>
-              {publicID || "Unlock vault to view your Share ID"}
+              {publicID || "Preparing ID…"}
             </code>
             <button
               type="button"
@@ -401,7 +390,7 @@ export function SettingsView({
           </div>
           {publicID && (
             <div className="flex justify-center">
-              <div className={`rounded-xl border ${borderColor} bg-[#080C14] p-3`}>
+              <div className={`rounded-xl border ${borderColor} bg-[var(--surface)] p-3`}>
                 <BoxQRCode payload={publicID} size={128} />
               </div>
             </div>
@@ -541,11 +530,11 @@ export function SettingsView({
               value={importJson}
               onChange={(e) => setImportJson(e.target.value)}
               rows={5}
-              className={`w-full font-mono text-xs rounded-lg border ${borderColor} ${bgPrimary} px-3 py-2 ${textPrimary} outline-none focus:border-[#10B981]`}
+              className={`w-full font-mono text-xs rounded-lg border ${borderColor} ${bgPrimary} px-3 py-2 ${textPrimary} outline-none focus:border-[var(--accent)]`}
               placeholder="Paste identity JSON here..."
             />
             {importError && (
-              <p className="text-xs text-red-400">{importError}</p>
+              <p className="text-xs text-[var(--danger)]">{importError}</p>
             )}
             {importSuccess && (
               <p className={`text-xs ${accent}`}>
@@ -572,16 +561,6 @@ export function SettingsView({
           </div>
         </div>
       )}
-
-      <div className={`pt-4 border-t ${borderColor} space-y-2`}>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="w-full py-2 rounded-lg border border-red-500/30 bg-red-500/10 text-red-400 font-medium text-sm hover:bg-red-500/20 transition-colors"
-        >
-          Lock Vault / Sign Out
-        </button>
-      </div>
     </div>
   );
 
@@ -611,7 +590,7 @@ export function SettingsView({
               onClick={() => setTheme(t.id as "dark" | "light")}
               className={`relative group p-4 rounded-xl border-2 text-left transition-all ${
                 theme === t.id
-                  ? "border-[#10B981] bg-[#10B981]/10"
+                  ? "border-[var(--accent)] bg-[var(--selected)]"
                   : `${borderColor} ${bgPanel} ${hoverBg}`
               }`}
             >
@@ -619,7 +598,7 @@ export function SettingsView({
                 <div
                   className={`h-8 w-8 rounded-lg flex items-center justify-center ${
                     theme === t.id
-                      ? "bg-[#10B981] text-[#080C14]"
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
                       : `${bgInput} ${accent}`
                   }`}
                 >
@@ -631,20 +610,18 @@ export function SettingsView({
                 </div>
               </div>
               <div
-                className={`rounded-lg border ${borderColor} p-3 ${
-                  t.id === "light" ? "bg-slate-100" : "bg-[#080C14]"
-                } overflow-hidden`}
+                className={`rounded-lg border ${borderColor} p-3 bg-[var(--canvas)] overflow-hidden`}
               >
                 <div className="space-y-1.5">
                   <div className={`h-2 w-3/4 rounded ${accentBg}`} />
-                  <div className="h-2 w-1/2 rounded bg-white/10" />
-                  <div className="h-2 w-5/6 rounded bg-white/10" />
+                  <div className="h-2 w-1/2 rounded bg-[var(--hover)]" />
+                  <div className="h-2 w-5/6 rounded bg-[var(--hover)]" />
                   <div className={`h-2 w-full rounded ${accentBg}`} />
                 </div>
               </div>
               {theme === t.id && (
-                <div className="absolute top-2 right-2 h-5 w-5 rounded-full bg-[#10B981] flex items-center justify-center">
-                  <Check className="h-3 w-3 text-[#080C14]" strokeWidth={2.5} />
+                <div className="absolute top-2 right-2 h-5 w-5 rounded-full bg-[var(--accent)] flex items-center justify-center">
+                  <Check className="h-3 w-3 text-[var(--on-accent)]" strokeWidth={2.5} />
                 </div>
               )}
             </button>
@@ -666,14 +643,14 @@ export function SettingsView({
               onClick={() => setDensity(d.id as "standard" | "compact")}
               className={`p-4 rounded-xl border-2 transition-all text-left ${
                 density === d.id
-                  ? "border-[#10B981] bg-[#10B981]/10"
+                  ? "border-[var(--accent)] bg-[var(--selected)]"
                   : `${borderColor} ${bgPanel} ${hoverBg}`
               }`}
             >
               <p className={`font-medium text-sm ${textPrimary}`}>{d.name}</p>
               <p className={`text-xs ${textMuted} mt-1`}>{d.desc}</p>
               {density === d.id && (
-                <div className="mt-2 h-0.5 w-full bg-[#10B981] rounded" />
+                <div className="mt-2 h-0.5 w-full bg-[var(--accent)] rounded" />
               )}
             </button>
           ))}
@@ -694,14 +671,14 @@ export function SettingsView({
               onClick={() => setCorners(c.id as "rounded" | "crisp")}
               className={`p-4 rounded-xl border-2 transition-all text-left ${
                 corners === c.id
-                  ? "border-[#10B981] bg-[#10B981]/10"
+                  ? "border-[var(--accent)] bg-[var(--selected)]"
                   : `${borderColor} ${bgPanel} ${hoverBg}`
               }`}
             >
               <p className={`font-medium text-sm ${textPrimary}`}>{c.name}</p>
               <p className={`text-xs ${textMuted} mt-1`}>{c.desc}</p>
               {corners === c.id && (
-                <div className="mt-2 h-0.5 w-full bg-[#10B981] rounded" />
+                <div className="mt-2 h-0.5 w-full bg-[var(--accent)] rounded" />
               )}
             </button>
           ))}
@@ -723,14 +700,14 @@ export function SettingsView({
             type="button"
             onClick={() => setMonospaceKeys(!monospaceKeys)}
             className={`relative h-6 w-11 shrink-0 rounded-full transition-colors flex items-center p-1 ${
-              monospaceKeys ? "bg-[#10B981]" : "bg-[#121824] border border-white/[0.08]"
+              monospaceKeys ? "bg-[var(--accent)]" : "bg-[var(--surface)] border border-[var(--border-strong)]"
             }`}
             role="switch"
             aria-checked={monospaceKeys}
           >
             <span
-              className={`h-4 w-4 rounded-full bg-white transition-transform ${
-                monospaceKeys ? "translate-x-5" : "translate-x-0"
+              className={`h-4 w-4 rounded-full transition-transform ${
+                monospaceKeys ? "translate-x-5 bg-[var(--on-accent)]" : "translate-x-0 bg-[var(--text-muted)]"
               }`}
             />
           </button>
@@ -781,14 +758,14 @@ export function SettingsView({
                 type="button"
                 onClick={() => item.onChange(!item.value)}
                 className={`relative h-6 w-11 shrink-0 rounded-full transition-colors flex items-center p-1 ${
-                  item.value ? "bg-[#10B981]" : "bg-[#121824] border border-white/[0.08]"
+                  item.value ? "bg-[var(--accent)]" : "bg-[var(--surface)] border border-[var(--border-strong)]"
                 }`}
                 role="switch"
                 aria-checked={item.value}
               >
                 <span
-                  className={`h-4 w-4 rounded-full bg-white transition-transform ${
-                    item.value ? "translate-x-5" : "translate-x-0"
+                  className={`h-4 w-4 rounded-full transition-transform ${
+                    item.value ? "translate-x-5 bg-[var(--on-accent)]" : "translate-x-0 bg-[var(--text-muted)]"
                   }`}
                 />
               </button>
@@ -854,14 +831,14 @@ export function SettingsView({
                 type="button"
                 onClick={() => item.onChange(!item.value)}
                 className={`relative h-6 w-11 shrink-0 rounded-full transition-colors flex items-center p-1 ${
-                  item.value ? "bg-[#10B981]" : "bg-[#121824] border border-white/[0.08]"
+                  item.value ? "bg-[var(--accent)]" : "bg-[var(--surface)] border border-[var(--border-strong)]"
                 }`}
                 role="switch"
                 aria-checked={item.value}
               >
                 <span
-                  className={`h-4 w-4 rounded-full bg-white transition-transform ${
-                    item.value ? "translate-x-5" : "translate-x-0"
+                  className={`h-4 w-4 rounded-full transition-transform ${
+                    item.value ? "translate-x-5 bg-[var(--on-accent)]" : "translate-x-0 bg-[var(--text-muted)]"
                   }`}
                 />
               </button>
@@ -881,7 +858,7 @@ export function SettingsView({
               type="url"
               value={relayUrlInput}
               onChange={(e) => setRelayUrlInput(e.target.value)}
-              className={`w-full rounded-lg border ${borderColor} ${bgInput} px-3 py-2 font-mono text-xs ${textPrimary} placeholder:text-gray-500 outline-none focus:border-[#10B981]`}
+              className={`w-full rounded-lg border ${borderColor} ${bgInput} px-3 py-2 font-mono text-xs ${textPrimary} placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]`}
               placeholder="wss://relay.example.com"
             />
             <p className={`text-xs ${textMuted}`}>
@@ -947,13 +924,14 @@ export function SettingsView({
   if (!section) {
     const quickCtas: {
       id: SettingsSection;
+      testId: string;
       label: string;
       Icon: React.ComponentType<{ className?: string; strokeWidth?: string | number }>;
     }[] = [
-      { id: "account", label: "Account", Icon: User },
-      { id: "appearance", label: "Appearance", Icon: Palette },
-      { id: "privacy", label: "Privacy", Icon: Shield },
-      { id: "terms", label: "Legal & Terms", Icon: Scale },
+      { id: "account", testId: "settings-cta-account", label: "Account", Icon: User },
+      { id: "appearance", testId: "settings-cta-appearance", label: "Appearance", Icon: Palette },
+      { id: "privacy", testId: "settings-cta-privacy", label: "Privacy", Icon: Shield },
+      { id: "terms", testId: "settings-cta-legal", label: "Legal & Terms", Icon: Scale },
     ];
 
     return (
@@ -974,10 +952,11 @@ export function SettingsView({
           </p>
 
           <div className="mt-7 grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
-            {quickCtas.map(({ id, label, Icon }) => (
+            {quickCtas.map(({ id, testId, label, Icon }) => (
               <button
                 key={id}
                 type="button"
+                data-testid={testId}
                 onClick={() => onSelectSection?.(id)}
                 className={`flex flex-col items-center justify-center gap-2 rounded-xl border px-3 py-3.5 text-xs font-medium transition-colors ${borderColor} ${bgPanel} ${textPrimary} ${hoverBg}`}
               >
@@ -1028,6 +1007,7 @@ export function SettingsView({
           {onBack && (
             <button
               type="button"
+              data-testid="settings-back"
               onClick={onBack}
               aria-label="Back to settings list"
               className={`grid h-9 w-9 place-items-center rounded-xl border md:hidden ${borderColor} ${bgPanel} ${hoverBg} ${textSecondary} transition`}
@@ -1056,7 +1036,7 @@ export function SettingsView({
         )}
       </div>
 
-      <div className="max-w-3xl mx-auto w-full">
+      <div data-testid={`settings-panel-${section}`} className="max-w-3xl mx-auto w-full">
         {section === "linked-devices" && renderLinkedDevices()}
         {section === "account" && renderAccount()}
         {section === "appearance" && renderAppearance()}

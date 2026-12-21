@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import AppShell from "../../components/shell/AppShell";
 import { ChatView } from "../../components/ChatView";
@@ -37,6 +38,8 @@ type MobileView = "list" | "chat";
 type WorkspaceMode = "chat" | "add-person" | "settings";
 
 export default function ChatsPageClient() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const activeChatId = useChatStore((state) => state.activeChatId);
   const guideActive = useChatStore((state) => state.guideActive);
   const setGuideActive = useChatStore((state) => state.setGuideActive);
@@ -45,7 +48,7 @@ export default function ChatsPageClient() {
   const [mobileView, setMobileView] = useState<MobileView>("list");
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
   const [addPersonMode, setAddPersonMode] = useState<AddPersonMode>("empty");
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("linked-devices");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [verifyKeyContact, setVerifyKeyContact] = useState<{ pubKey: string; alias: string } | null>(null);
 
   const openAddPerson = useCallback(
@@ -60,10 +63,8 @@ export default function ChatsPageClient() {
   );
 
   const openSettings = useCallback(() => {
-    setGuideActive(false);
-    setWorkspaceMode("settings");
-    setMobileView("chat");
-  }, [setGuideActive]);
+    router.push("/settings");
+  }, [router]);
 
   const openGuide = useCallback(() => {
     setWorkspaceMode("chat");
@@ -75,6 +76,12 @@ export default function ChatsPageClient() {
     setWorkspaceMode("chat");
     setGuideActive(false);
     setMobileView("chat");
+  }, [setGuideActive]);
+
+  const openChatsList = useCallback(() => {
+    setWorkspaceMode("chat");
+    setGuideActive(false);
+    setMobileView("list");
   }, [setGuideActive]);
 
   const handleOpenVerifyKey = useCallback(() => {
@@ -102,17 +109,33 @@ export default function ChatsPageClient() {
     };
   }, []);
 
-  const renderMainWorkspace = (isMobile: boolean) => {
+  useEffect(() => {
+    const view = searchParams?.get("view");
+    if (!view) return;
+    if (view === "add-person") {
+      openAddPerson("empty");
+      router.replace("/chats");
+    } else if (view === "guide") {
+      openGuide();
+      router.replace("/chats");
+    } else if (view === "settings") {
+      router.replace("/settings");
+    }
+  }, [searchParams, openAddPerson, openGuide, router]);
+
+  const renderMainWorkspace = () => {
     if (workspaceMode === "settings") {
       return (
-        <div className="flex h-full min-h-0 w-full flex-col md:flex-row overflow-hidden bg-[#0A0D14]">
+        <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--canvas)] md:flex-row">
           <LazySettingsSidebar active={settingsSection} onSelect={setSettingsSection} />
-          <div className="min-h-0 flex-1 overflow-hidden bg-[#0A0D14]">
+          <div className="min-h-0 flex-1 overflow-hidden bg-[var(--canvas)]">
             <LazySettingsView
               section={settingsSection}
+              onSelectSection={setSettingsSection}
+              onBack={() => setSettingsSection(null)}
               onClose={() => {
                 setWorkspaceMode("chat");
-                if (isMobile) setMobileView("list");
+                setMobileView("list");
               }}
             />
           </div>
@@ -130,7 +153,7 @@ export default function ChatsPageClient() {
           onClose={() => {
             setWorkspaceMode("chat");
             setVerifyKeyContact(null);
-            if (isMobile) setMobileView("list");
+            setMobileView("list");
           }}
           onJumpToChat={handleJumpToChat}
         />
@@ -140,7 +163,7 @@ export default function ChatsPageClient() {
     if (guideActive) {
       return (
         <LazyGuideConversation
-          onBack={isMobile ? () => setMobileView("list") : undefined}
+          onBack={() => setMobileView("list")}
         />
       );
     }
@@ -149,7 +172,7 @@ export default function ChatsPageClient() {
       return (
         <ChatView
           chatId={activeChatId}
-          onBack={isMobile ? () => setMobileView("list") : undefined}
+          onBack={() => setMobileView("list")}
           onOpenGuide={openGuide}
           _onAddContact={() => openAddPerson("empty")}
           onOpenVerifyKey={handleOpenVerifyKey}
@@ -168,11 +191,16 @@ export default function ChatsPageClient() {
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden bg-[#080C14]">
-      <div className="hidden h-full min-h-0 md:flex">
+    <div className="flex h-full min-h-0 w-full overflow-hidden bg-[var(--canvas)]">
+      <div
+        className={`${
+          mobileView === "list" ? "flex w-full" : "hidden"
+        } h-full min-h-0 md:flex md:w-auto`}
+      >
         <AppShell
-          onOpenIdentity={() => openAddPerson("myid")}
+          onOpenIdentity={() => router.push("/settings?section=account")}
           onOpenChat={openChat}
+          onOpenChats={openChatsList}
           onOpenGuide={openGuide}
           onOpenSettings={openSettings}
           guideActive={guideActive}
@@ -181,26 +209,12 @@ export default function ChatsPageClient() {
         />
       </div>
 
-      <div className="flex min-h-0 w-full flex-col md:hidden">
-        {mobileView === "list" ? (
-          <div className="min-h-0 flex-1">
-            <AppShell
-              onOpenIdentity={() => openAddPerson("myid")}
-              onOpenChat={openChat}
-              onOpenGuide={openGuide}
-              onOpenSettings={openSettings}
-              guideActive={guideActive}
-              onAddContactRequest={() => openAddPerson("empty")}
-              contactsActive={workspaceMode === "add-person"}
-            />
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1">{renderMainWorkspace(true)}</div>
-        )}
-      </div>
-
-      <main className="hidden min-h-0 min-w-0 flex-1 md:flex">
-        {renderMainWorkspace(false)}
+      <main
+        className={`${
+          mobileView === "chat" ? "flex" : "hidden"
+        } min-h-0 min-w-0 flex-1 md:flex`}
+      >
+        {renderMainWorkspace()}
       </main>
     </div>
   );
