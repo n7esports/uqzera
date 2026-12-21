@@ -14,7 +14,6 @@ import {
   ArrowRight,
   Check,
 } from "lucide-react";
-import { useTheme } from "../providers/ThemeProvider";
 import { useChatStore } from "../../store/useChatStore";
 
 interface GuideViewProps {
@@ -106,23 +105,20 @@ export default function GuideView({
   onOpenVerifyKey,
   onOpenAccountSettings,
 }: GuideViewProps) {
-  const { theme } = useTheme();
   const guideActive = useChatStore((s) => s.guideActive);
 
-  const isLight = theme === "light";
-  const canvasBg = isLight ? "bg-white" : "bg-[#0A0D14]";
-  const cardBg = isLight ? "bg-white" : "bg-[#121824]";
-  const cardBorder = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
-  const textPrimary = isLight ? "text-[#111827]" : "text-[#F3F4F6]";
-  const textSecondary = isLight ? "text-[#4B5563]" : "text-[#9CA3AF]";
-  const textMuted = isLight ? "text-[#6B7280]" : "text-[#6B7280]";
-  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
-  const accentBg = isLight ? "bg-[#E6F4F2]" : "bg-[#10B981]/12";
-  const accentBorder = isLight ? "border-[#0F766E]/25" : "border-[#10B981]/30";
-  const hoverBg = isLight ? "hover:bg-[#F8F9FB]" : "hover:bg-[#161E2C] hover:border-[#10B981]/30";
-  const ctaClass = isLight
-    ? "bg-[#0F766E] text-white hover:bg-[#0D6560]"
-    : "bg-[#10B981] text-[#080C14] hover:bg-[#34D399]";
+  const canvasBg = "bg-[var(--bg-app)]";
+  const cardBg = "bg-[var(--bg-panel)]";
+  const cardBorder = "border-[var(--border)]";
+  const textPrimary = "text-[var(--text-primary)]";
+  const textSecondary = "text-[var(--text-secondary)]";
+  const textMuted = "text-[var(--text-muted)]";
+  const accent = "text-[var(--accent)]";
+  const accentBg = "bg-[var(--accent-subtle)]";
+  const accentBorder = "border-[var(--accent)]/30";
+  const hoverBg = "hover:bg-[var(--bg-hover)] hover:border-[var(--accent)]/30";
+  const ctaClass =
+    "bg-[var(--accent)] text-[var(--text-inverse)] hover:bg-[var(--accent-hover)]";
 
   const actions: Record<string, () => void> = {
     onOpenChats,

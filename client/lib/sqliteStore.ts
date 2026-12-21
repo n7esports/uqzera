@@ -5,16 +5,74 @@ import initSqlJs from 'sql.js';
 import { initCrypto } from './crypto';
 
 const SQLITE_KEY_CONTEXT = new TextEncoder().encode("uqzera/v1/sqlite-db-key");
+const SQLITE_KEY_DB = "uqzera-sqlite-key";
+const SQLITE_KEY_STORE = "keys";
+const SQLITE_KEY_ID = "sqlite-aes-key";
+const SQLITE_IDB_HEADER = new Uint8Array([0x55, 0x51, 0x5a, 0x32]); // "UQZ2" magic for IDB-key encrypted blobs
 
 let db: any = null;
 let dbLoadingPromise: Promise<void> | null = null;
 let activePassphrase: string | null = null;
+let activeIdbKey: CryptoKey | null = null;
 let pendingPassphrase: string | null = null;
+let pendingUseIdbKey = false;
 let activePersistPromise: Promise<void> | null = null;
 let storeGeneration = 0;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 export { db };
+
+function openSqliteKeyDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") {
+    return Promise.reject(new Error("IndexedDB is required for SQLite key storage."));
+  }
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(SQLITE_KEY_DB, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(SQLITE_KEY_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(request.error || new Error("Could not open SQLite key store."));
+  });
+}
+
+export async function getOrCreateSqliteKey(): Promise<CryptoKey> {
+  if (typeof window === "undefined") {
+    throw new Error("SQLite key storage is unavailable during SSR.");
+  }
+  const keyDb = await openSqliteKeyDb();
+  try {
+    const existing = await new Promise<CryptoKey | null>((resolve, reject) => {
+      const tx = keyDb.transaction(SQLITE_KEY_STORE, "readonly");
+      const req = tx.objectStore(SQLITE_KEY_STORE).get(SQLITE_KEY_ID);
+      req.onsuccess = () => resolve((req.result as CryptoKey | undefined) ?? null);
+      req.onerror = () => reject(req.error || new Error("Could not read SQLite key."));
+    });
+    if (existing) return existing;
+    const key = await crypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+    await new Promise<void>((resolve, reject) => {
+      const tx = keyDb.transaction(SQLITE_KEY_STORE, "readwrite");
+      tx.objectStore(SQLITE_KEY_STORE).put(key, SQLITE_KEY_ID);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("Could not persist SQLite key."));
+    });
+    return key;
+  } finally {
+    keyDb.close();
+  }
+}
+
+function hasIdbHeader(buffer: Uint8Array): boolean {
+  return (
+    buffer.length > SQLITE_IDB_HEADER.length + 28 &&
+    SQLITE_IDB_HEADER.every((b, i) => buffer[i] === b)
+  );
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   const CHUNK_SIZE = 0x8000;
@@ -117,7 +175,7 @@ async function decryptWithAES(key: CryptoKey, iv: Uint8Array, salt: Uint8Array, 
   return new Uint8Array(decrypted);
 }
 
-export async function initSqliteStore(passphrase: string): Promise<void> {
+export async function initSqliteStore(passphrase?: string): Promise<void> {
   if (db) return;
   if (dbLoadingPromise) return dbLoadingPromise;
 
@@ -130,20 +188,41 @@ export async function initSqliteStore(passphrase: string): Promise<void> {
       );
       if (myGeneration !== storeGeneration) return;
 
+      const idbKey =
+        !passphrase && typeof indexedDB !== "undefined"
+          ? await getOrCreateSqliteKey()
+          : null;
+      if (myGeneration !== storeGeneration) return;
+
       const storedData = typeof localStorage !== 'undefined' ? localStorage.getItem('uqzera_sqlite_db_path') : null;
 
       if (storedData) {
         const buffer = base64ToBytes(storedData);
-        const iv = buffer.slice(0, 12);
-        const salt = buffer.slice(12, 28);
-        const ciphertext = buffer.slice(28);
-
-        const key = await deriveKeyFromPassphrase(passphrase, salt);
-        const decrypted = await decryptWithAES(key, iv, salt, ciphertext);
+        let decrypted: Uint8Array;
+        if (hasIdbHeader(buffer)) {
+          const offset = SQLITE_IDB_HEADER.length;
+          const iv = buffer.slice(offset, offset + 12);
+          const salt = buffer.slice(offset + 12, offset + 28);
+          const ciphertext = buffer.slice(offset + 28);
+          const key = idbKey ?? (await getOrCreateSqliteKey());
+          decrypted = await decryptWithAES(key, iv, salt, ciphertext);
+          activeIdbKey = key;
+          activePassphrase = passphrase ?? null;
+        } else {
+          if (!passphrase) {
+            throw new Error("Passphrase required to decrypt legacy SQLite store.");
+          }
+          const iv = buffer.slice(0, 12);
+          const salt = buffer.slice(12, 28);
+          const ciphertext = buffer.slice(28);
+          const key = await deriveKeyFromPassphrase(passphrase, salt);
+          decrypted = await decryptWithAES(key, iv, salt, ciphertext);
+          activePassphrase = passphrase;
+          activeIdbKey = null;
+        }
         try {
           if (myGeneration !== storeGeneration) return;
           db = new SQL.Database(decrypted);
-          activePassphrase = passphrase;
         } finally {
           decrypted.fill(0);
         }
@@ -211,10 +290,12 @@ export async function initSqliteStore(passphrase: string): Promise<void> {
           return;
         }
         db = freshDb;
-        activePassphrase = passphrase;
-        await persistToStorage(passphrase);
+        activePassphrase = passphrase ?? null;
+        activeIdbKey = idbKey;
+        await persistToStorage(passphrase, idbKey);
         if (myGeneration !== storeGeneration) {
           activePassphrase = null;
+          activeIdbKey = null;
           if (db === freshDb) {
             freshDb.close?.();
             db = null;
@@ -224,6 +305,7 @@ export async function initSqliteStore(passphrase: string): Promise<void> {
     } catch (e) {
       if (myGeneration === storeGeneration) {
         activePassphrase = null;
+        activeIdbKey = null;
         dbLoadingPromise = null;
       }
       throw e;
@@ -233,19 +315,31 @@ export async function initSqliteStore(passphrase: string): Promise<void> {
   return dbLoadingPromise;
 }
 
-async function persistToStorage(passphrase: string) {
-  if (!db) return;
+async function persistToStorage(passphrase?: string | null, idbKey?: CryptoKey | null) {
+  if (!db || typeof localStorage === 'undefined') return;
   const binaryDb: Uint8Array = db.export();
   try {
     const salt = crypto.getRandomValues(new Uint8Array(16));
-    const key = await deriveKeyFromPassphrase(passphrase, salt);
-    const { iv, ciphertext } = await encryptWithAES(key, binaryDb, salt);
+    if (idbKey) {
+      const { iv, ciphertext } = await encryptWithAES(idbKey, binaryDb, salt);
+      const finalBuffer = new Uint8Array(
+        SQLITE_IDB_HEADER.length + iv.length + salt.length + ciphertext.length,
+      );
+      finalBuffer.set(SQLITE_IDB_HEADER, 0);
+      finalBuffer.set(iv, SQLITE_IDB_HEADER.length);
+      finalBuffer.set(salt, SQLITE_IDB_HEADER.length + iv.length);
+      finalBuffer.set(ciphertext, SQLITE_IDB_HEADER.length + iv.length + salt.length);
+      localStorage.setItem('uqzera_sqlite_db_path', bytesToBase64(finalBuffer));
+    } else if (passphrase) {
+      const key = await deriveKeyFromPassphrase(passphrase, salt);
+      const { iv, ciphertext } = await encryptWithAES(key, binaryDb, salt);
 
-    const finalBuffer = new Uint8Array(iv.length + salt.length + ciphertext.length);
-    finalBuffer.set(iv, 0);
-    finalBuffer.set(salt, iv.length);
-    finalBuffer.set(ciphertext, iv.length + salt.length);
-    localStorage.setItem('uqzera_sqlite_db_path', bytesToBase64(finalBuffer));
+      const finalBuffer = new Uint8Array(iv.length + salt.length + ciphertext.length);
+      finalBuffer.set(iv, 0);
+      finalBuffer.set(salt, iv.length);
+      finalBuffer.set(ciphertext, iv.length + salt.length);
+      localStorage.setItem('uqzera_sqlite_db_path', bytesToBase64(finalBuffer));
+    }
   } finally {
     binaryDb.fill(0);
   }
@@ -259,6 +353,7 @@ export async function closeSqliteStore(): Promise<void> {
   storeGeneration += 1;
   await flushPendingPersist();
   activePassphrase = null;
+  activeIdbKey = null;
   dbLoadingPromise = null;
   if (db) {
     db.close?.();
@@ -267,9 +362,10 @@ export async function closeSqliteStore(): Promise<void> {
 }
 
 function schedulePersist() {
-  if (!activePassphrase || typeof localStorage === 'undefined') return;
+  if ((!activePassphrase && !activeIdbKey) || typeof localStorage === 'undefined') return;
   if (persistTimer) clearTimeout(persistTimer);
   pendingPassphrase = activePassphrase;
+  pendingUseIdbKey = Boolean(activeIdbKey);
   persistTimer = setTimeout(() => {
     void flushPendingPersist();
   }, 250);
@@ -285,15 +381,17 @@ export async function flushPendingPersist(): Promise<void> {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  while (activePersistPromise || pendingPassphrase) {
+  while (activePersistPromise || pendingPassphrase || pendingUseIdbKey) {
     if (activePersistPromise) {
       await activePersistPromise;
       continue;
     }
     const passphrase = pendingPassphrase;
+    const useIdbKey = pendingUseIdbKey;
     pendingPassphrase = null;
-    if (!passphrase) break;
-    activePersistPromise = persistToStorage(passphrase)
+    pendingUseIdbKey = false;
+    if (!passphrase && !useIdbKey) break;
+    activePersistPromise = persistToStorage(passphrase, useIdbKey ? activeIdbKey : null)
       .catch(() => {
         // Persist failures must not crash lock/unload paths.
       })
@@ -503,7 +601,9 @@ export async function clearStore(): Promise<void> {
     persistTimer = null;
   }
   pendingPassphrase = null;
+  pendingUseIdbKey = false;
   activePassphrase = null;
+  activeIdbKey = null;
   dbLoadingPromise = null;
   if (db) {
     db.run("DELETE FROM chats; DELETE FROM messages; DELETE FROM sessions; DELETE FROM contacts; DELETE FROM notes;");

@@ -2,7 +2,6 @@
 const { PHASE_DEVELOPMENT_SERVER } = require('next/constants');
 
 module.exports = (phase) => ({
-  ...(process.env.CAPACITOR_BUILD === '1' ? { output: 'export' } : {}),
   images: {
     unoptimized: true,
   },

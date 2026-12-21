@@ -55,12 +55,13 @@ describe("vault store", () => {
     expect(useVaultStore.getState().lockOnBackground).toBe(true);
   });
 
-  it("does not create an identity when the first open has no vault", async () => {
+  it("seamlessly initializes and persists a device identity on first open", async () => {
     await useVaultStore.getState().initializeVault();
 
-    expect(useVaultStore.getState().vaultExists).toBe(false);
-    expect(useVaultStore.getState().identity).toBeNull();
-    expect(await database.vault.get("primary")).toBeUndefined();
+    expect(useVaultStore.getState().vaultExists).toBe(true);
+    expect(useVaultStore.getState().isUnlocked).toBe(true);
+    expect(useVaultStore.getState().identity).not.toBeNull();
+    expect(await database.vault.get("primary")).toBeDefined();
   });
 
   it("auto-locks after the selected interval and clears the in-memory key", () => {

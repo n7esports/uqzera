@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useCallback } from "react";
 import { useSettingsStore } from "../../store/useSettingsStore";
 
 type Theme = "dark" | "light";
@@ -13,36 +13,59 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+function applyThemeToDocument(nextTheme: Theme) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.setAttribute("data-theme", nextTheme);
+  root.classList.toggle("dark", nextTheme === "dark");
+  root.classList.toggle("light", nextTheme === "light");
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [mounted, setMounted] = useState(false);
-  const { theme, setTheme: setThemeStore } = useSettingsStore();
+  const theme = useSettingsStore((s) => s.theme);
+  const setThemeStore = useSettingsStore((s) => s.setTheme);
 
   useEffect(() => {
-    setMounted(true);
-    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      const stored = localStorage.getItem("uqzera-theme");
+      if (stored === "light" || stored === "dark") {
+        if (stored !== theme) {
+          setThemeStore(stored);
+        }
+        applyThemeToDocument(stored);
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    applyThemeToDocument(theme);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    applyThemeToDocument(theme);
+    try {
+      localStorage.setItem("uqzera-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
   }, [theme]);
 
-  useEffect(() => {
-    if (!mounted) return;
-    const stored = localStorage.getItem("uqzera-theme") as Theme | null;
-    if (stored && stored !== theme) {
-      setThemeStore(stored);
-    }
-  }, [mounted, theme, setThemeStore]);
-
-  const setTheme = useCallback((newTheme: Theme) => {
-    setThemeStore(newTheme);
-    localStorage.setItem("uqzera-theme", newTheme);
-    document.documentElement.setAttribute("data-theme", newTheme);
-  }, [setThemeStore]);
+  const setTheme = useCallback(
+    (newTheme: Theme) => {
+      setThemeStore(newTheme);
+      applyThemeToDocument(newTheme);
+      try {
+        localStorage.setItem("uqzera-theme", newTheme);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [setThemeStore]
+  );
 
   const toggleTheme = useCallback(() => {
     setTheme(theme === "dark" ? "light" : "dark");
   }, [theme, setTheme]);
-
-  if (!mounted) {
-    return <>{children}</>;
-  }
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>

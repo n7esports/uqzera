@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { BookOpen, FileText, MessageCircle, Plus, Settings } from "lucide-react";
 import { useChatStore } from "@/store/useChatStore";
+import { useTheme } from "@/components/providers/ThemeProvider";
 
 export interface MobileBottomBarProps {
   onChatsClick?: () => void;
@@ -24,6 +25,8 @@ export default function MobileBottomBar({
   hidden = false,
 }: MobileBottomBarProps) {
   const router = useRouter();
+  const { theme } = useTheme();
+  const isLight = theme === "light";
   const activeChatId = useChatStore((state) => state.activeChatId);
   const chats = useChatStore((state) => state.chats);
   const storeGuideActive = useChatStore((state) => state.guideActive);
@@ -77,16 +80,24 @@ export default function MobileBottomBar({
   };
 
   const tabClass = (active: boolean) =>
-    `relative flex h-12 min-h-[44px] min-w-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60 ${
-      active ? "text-[#10B981]" : "text-[#9CA3AF] hover:text-[#F3F4F6]"
+    `relative flex h-12 min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60 ${
+      active
+        ? "text-[#10B981]"
+        : isLight
+          ? "text-[#4B5563] hover:text-[#111827]"
+          : "text-[#9CA3AF] hover:text-[#F3F4F6]"
     }`;
 
   return (
     <nav
       aria-label="Mobile navigation"
-      className="sticky inset-x-0 bottom-0 z-30 w-full shrink-0 border-t border-white/[0.08] bg-[#080C14] pb-[env(safe-area-inset-bottom)] md:hidden"
+      className={`sticky inset-x-0 bottom-0 z-30 w-full shrink-0 border-t pb-[env(safe-area-inset-bottom)] md:hidden ${
+        isLight
+          ? "border-[#E2E8F0] bg-[#FFFFFF]"
+          : "border-white/[0.08] bg-[#080C14]"
+      }`}
     >
-      <div className="mx-auto flex h-14 max-w-md items-center justify-around gap-1 px-2">
+      <div className="mx-auto flex h-14 max-w-md items-center justify-around gap-0.5 px-1.5">
         <button
           type="button"
           onClick={handleChats}

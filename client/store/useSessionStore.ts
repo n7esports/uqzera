@@ -109,28 +109,15 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   initializeSessionKeys: async () => {
     if (typeof window === "undefined") return;
-    const { isUnlocked, identity } = useVaultStore.getState();
+    let { isUnlocked, identity } = useVaultStore.getState();
+    if (!isUnlocked || !identity) {
+      await useVaultStore.getState().initializeVault();
+      ({ isUnlocked, identity } = useVaultStore.getState());
+    }
     if (isUnlocked && identity) {
       get().hydrateFromVault();
       return;
     }
-
-    const generation = sessionCleanupGeneration;
-    const keys = await generateLibsodiumKeypairs();
-    if (generation !== sessionCleanupGeneration) {
-      keys.enc.fill(0);
-      keys.sig.fill(0);
-      return;
-    }
-    clearPrivateKeys(get());
-    set({
-      sessionEncryptionKey: keys.enc,
-      sessionSigningKey: keys.sig,
-      sessionEncryptionPubKey: keys.encPub,
-      sessionSigningPubKey: keys.sigPub,
-      sessionId: get().sessionId || generateSessionId(),
-      sessionExpires: Date.now() + SESSION_TTL_MS,
-    });
   },
 
   rotateSessionKeys: async () => {

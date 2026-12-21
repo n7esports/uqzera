@@ -177,6 +177,7 @@ describe("useSessionStore", () => {
     expect(encPrivRef).not.toBeNull();
     expect(sigPrivRef).not.toBeNull();
 
+    useVaultStore.setState({ isUnlocked: false, identity: null });
     useSessionStore.getState().hydrateFromVault();
 
     const after = useSessionStore.getState();

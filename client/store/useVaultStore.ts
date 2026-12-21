@@ -11,6 +11,7 @@ import {
   clearDEKMemory,
   createDEKVault,
   findEncryptedRowsByScope,
+  getOrCreateSeamlessDEK,
   setDEKLock,
   storeEncryptedRow,
   unlockDEKWithPin,
@@ -19,6 +20,7 @@ import {
 import {
   decryptIdentityWithVaultKey,
   database,
+  getOrCreateDeviceIdentity,
   registerVaultWipeCleanup,
   saveIdentityWithVaultKey,
   type VaultRecord,
@@ -267,6 +269,8 @@ async function unlockWithPin(pin: string): Promise<void> {
   }
 }
 
+let initializePromise: Promise<void> | null = null;
+
 export const useVaultStore = create<VaultState>((set, get) => ({
   ...readLockPreferences(),
   isUnlocked: false,
@@ -277,21 +281,65 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   identity: null,
   profile: null,
   initializeVault: async () => {
-    if (get().sessionRestored || typeof window === "undefined") return;
-    const [record, preferences] = await Promise.all([
-      database.dekVault.get("primary"),
-      Promise.resolve(readLockPreferences()),
-    ]);
-    set({
-      ...preferences,
-      vaultExists: Boolean(record),
-      isUnlocked: false,
-      sessionRestored: true,
-      sessionRestoreError: null,
-      vaultKey: null,
-      identity: null,
-      profile: null,
-    });
+    if (typeof window === "undefined") return;
+    if (get().isUnlocked && get().identity && get().vaultKey) return;
+    if (initializePromise) return initializePromise;
+
+    const request = ++unlockGeneration;
+    initializePromise = (async () => {
+      try {
+        const preferences = readLockPreferences();
+        const dek = await getOrCreateSeamlessDEK();
+        let identity: IdentityKeys;
+        let profile: VaultProfile | null = null;
+        try {
+          identity = await getOrCreateDeviceIdentity(dek);
+          try {
+            profile = await readProfile(dek);
+          } catch {
+            profile = null;
+          }
+        } catch (error) {
+          dek.fill(0);
+          throw error;
+        }
+        if (request !== unlockGeneration) {
+          dek.fill(0);
+          zeroIdentity(identity);
+          return;
+        }
+        const previous = get();
+        if (previous.vaultKey && previous.vaultKey !== dek) {
+          previous.vaultKey.fill(0);
+        }
+        if (previous.identity && previous.identity !== identity) {
+          zeroIdentity(previous.identity);
+        }
+        set({
+          ...preferences,
+          isUnlocked: true,
+          vaultExists: true,
+          sessionRestored: true,
+          sessionRestoreError: null,
+          vaultKey: dek,
+          identity,
+          profile,
+        });
+      } catch (error) {
+        if (request === unlockGeneration) {
+          set({
+            sessionRestored: true,
+            sessionRestoreError:
+              error instanceof Error ? error.message : "Could not initialize device keys.",
+          });
+        }
+        throw error;
+      } finally {
+        initializePromise = null;
+      }
+    })();
+
+    return initializePromise;
   },
   createVault: async (pin, recoveryPhrase, profile) => {
     const validationError = validateVaultProfile(profile);

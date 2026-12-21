@@ -95,6 +95,7 @@ export interface EncryptedVaultRowRecord extends EncryptedValue {
 const WRAPPER_KEY_DATABASE = "cloak-vault-wrapper";
 const WRAPPER_KEY_STORE = "keys";
 const WRAPPER_KEY_ID = "vault-wrapper";
+const WRAPPED_VAULT_KEY_ID = "wrapped-vault-key";
 const WRAPPER_KEY_AAD_TAG = "vault/wrapper/v1";
 const WRAPPER_KEY_AAD = new TextEncoder().encode(WRAPPER_KEY_AAD_TAG);
 
@@ -342,43 +343,82 @@ export async function unwrapVaultKey(envelope: WrappedVaultKeyEnvelope): Promise
   }
 }
 
+function parseWrappedEnvelope(parsed: unknown): WrappedVaultKeyEnvelope {
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("version" in parsed) ||
+    parsed.version !== 1 ||
+    !("iv" in parsed) ||
+    typeof parsed.iv !== "string" ||
+    !("ciphertext" in parsed) ||
+    typeof parsed.ciphertext !== "string" ||
+    ("aad" in parsed && parsed.aad !== undefined && parsed.aad !== WRAPPER_KEY_AAD_TAG)
+  ) {
+    throw new VaultCorruptionError("The saved device vault key is invalid.");
+  }
+  return parsed as WrappedVaultKeyEnvelope;
+}
+
+async function readWrappedVaultKeyFromIdb(): Promise<WrappedVaultKeyEnvelope | null> {
+  const db = await openWrapperDatabase();
+  try {
+    const existing = await idbGet<unknown>(db, WRAPPED_VAULT_KEY_ID);
+    if (!existing) return null;
+    return parseWrappedEnvelope(existing);
+  } finally {
+    db.close();
+  }
+}
+
+async function writeWrappedVaultKeyToIdb(envelope: WrappedVaultKeyEnvelope): Promise<void> {
+  const db = await openWrapperDatabase();
+  try {
+    await idbPut(db, WRAPPED_VAULT_KEY_ID, envelope);
+  } finally {
+    db.close();
+  }
+}
+
 /**
- * Reads the device vault key. Only the encrypted (wrapped) form is kept in
- * localStorage; the raw key exists solely in memory after being unwrapped by
- * the non-extractable IndexedDB key. Returns null when no vault exists yet or
- * when the stored envelope cannot be unwrapped (e.g. the wrapping key was
- * cleared by a wipe).
+ * Reads the device vault key. Prefers the wrapped envelope stored in IndexedDB
+ * and falls back to migrating any legacy `cloak.vault-key.v1` localStorage
+ * record. The raw key exists solely in memory after being unwrapped by the
+ * non-extractable IndexedDB key.
  */
 export async function readLocalVaultKey(): Promise<Uint8Array | null> {
   if (typeof window === "undefined") return null;
-  let stored: string | null;
-  try {
-    stored = window.localStorage.getItem(WRAPPED_VAULT_KEY_STORAGE);
-  } catch (error) {
-    rethrowVaultStorageError(error);
-  }
-  if (!stored) return null;
 
-  let envelope: WrappedVaultKeyEnvelope;
+  let envelope: WrappedVaultKeyEnvelope | null = null;
   try {
-    const parsed: unknown = JSON.parse(stored);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("version" in parsed) ||
-      parsed.version !== 1 ||
-      !("iv" in parsed) ||
-      typeof parsed.iv !== "string" ||
-      !("ciphertext" in parsed) ||
-      typeof parsed.ciphertext !== "string" ||
-      ("aad" in parsed && parsed.aad !== undefined && parsed.aad !== WRAPPER_KEY_AAD_TAG)
-    ) {
-      throw new VaultCorruptionError("The saved device vault key is invalid.");
-    }
-    envelope = parsed as WrappedVaultKeyEnvelope;
+    envelope = await readWrappedVaultKeyFromIdb();
   } catch (error) {
     if (error instanceof VaultCorruptionError) throw error;
-    throw new VaultCorruptionError("The saved device vault key is corrupted.");
+    if (isStoragePermissionError(error)) rethrowVaultStorageError(error);
+  }
+
+  if (!envelope) {
+    let stored: string | null = null;
+    try {
+      stored = window.localStorage.getItem(WRAPPED_VAULT_KEY_STORAGE);
+    } catch (error) {
+      rethrowVaultStorageError(error);
+    }
+    if (!stored) return null;
+
+    try {
+      envelope = parseWrappedEnvelope(JSON.parse(stored));
+    } catch (error) {
+      if (error instanceof VaultCorruptionError) throw error;
+      throw new VaultCorruptionError("The saved device vault key is corrupted.");
+    }
+
+    // Migrate legacy localStorage wrapped key into IndexedDB.
+    try {
+      await writeWrappedVaultKeyToIdb(envelope);
+    } catch {
+      // Best-effort migration; unwrapping below still succeeds.
+    }
   }
 
   try {
@@ -402,7 +442,12 @@ export async function getOrCreateLocalVaultKey(): Promise<Uint8Array> {
   const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
   try {
     const wrapped = await wrapVaultKey(key);
-    window.localStorage.setItem(WRAPPED_VAULT_KEY_STORAGE, JSON.stringify(wrapped));
+    await writeWrappedVaultKeyToIdb(wrapped);
+    try {
+      window.localStorage.setItem(WRAPPED_VAULT_KEY_STORAGE, JSON.stringify(wrapped));
+    } catch {
+      // IndexedDB is the primary persistence layer; localStorage mirror is best-effort.
+    }
     return key;
   } catch (error) {
     key.fill(0);
@@ -507,6 +552,33 @@ export async function decryptIdentityWithVaultKey(
   } finally {
     plaintext.fill(0);
   }
+}
+
+/**
+ * Loads the persisted on-device X25519 + Ed25519 identity from IndexedDB, or
+ * auto-generates and encrypts a fresh identity on first visit.
+ */
+export async function getOrCreateDeviceIdentity(
+  vaultKey: Uint8Array,
+): Promise<IdentityKeys> {
+  if (typeof window === "undefined") {
+    throw new Error("Device identity storage is unavailable during SSR.");
+  }
+  const existing = await database.vault.get("primary");
+  if (existing) {
+    return decryptIdentityWithVaultKey(existing, vaultKey);
+  }
+  const sodium = await initCrypto();
+  const signing = sodium.crypto_sign_keypair();
+  const encryption = sodium.crypto_box_keypair();
+  const identity: IdentityKeys = {
+    signingPublicKey: signing.publicKey,
+    signingPrivateKey: signing.privateKey,
+    encryptionPublicKey: encryption.publicKey,
+    encryptionPrivateKey: encryption.privateKey,
+  };
+  await saveIdentityWithVaultKey(identity, vaultKey);
+  return identity;
 }
 
 // F-10/F-11 (client-side replacement for the deleted /api/data/export route):

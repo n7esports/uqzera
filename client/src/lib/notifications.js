@@ -1,22 +1,4 @@
-function isCapacitorNative() {
-  try {
-    return typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() === true;
-  } catch {
-    return false;
-  }
-}
-
-function getCapacitorPlatform() {
-  try {
-    return window.Capacitor?.getPlatform?.() ?? 'web';
-  } catch {
-    return 'web';
-  }
-}
-
 let serviceWorkerRegistrationPromise;
-let nativePushPluginsPromise;
-let nativeTokenWaiter;
 
 const NOTIFICATION_TITLE = 'UQZERA';
 const PRIVATE_NOTIFICATION_BODY = 'New encrypted message received';
@@ -97,80 +79,6 @@ export async function registerNotificationToken({ platform, token }) {
   }
 }
 
-async function requestNativeNotificationPermission() {
-  const [{ PushNotifications }, { LocalNotifications }] = await Promise.all([
-    import(/* webpackIgnore: true */ '@capacitor/push-notifications'),
-    import(/* webpackIgnore: true */ '@capacitor/local-notifications'),
-  ]);
-
-  let pushPermission = await PushNotifications.checkPermissions();
-  if (pushPermission.receive !== 'granted') {
-    pushPermission = await PushNotifications.requestPermissions();
-  }
-
-  if (pushPermission.receive !== 'granted') {
-    return { status: 'denied', platform: getCapacitorPlatform() };
-  }
-
-  let localPermission = await LocalNotifications.checkPermissions();
-  if (localPermission.display !== 'granted') {
-    localPermission = await LocalNotifications.requestPermissions();
-  }
-
-  if (localPermission.display !== 'granted') {
-    return { status: 'denied', platform: getCapacitorPlatform() };
-  }
-
-  if (!nativePushPluginsPromise) {
-    nativePushPluginsPromise = PushNotifications.addListener(
-      'registration',
-      ({ value }) => nativeTokenWaiter?.resolve(value)
-    ).then(() =>
-      PushNotifications.addListener('registrationError', (error) =>
-        nativeTokenWaiter?.reject(
-          new Error(error?.error || 'Native push registration failed.')
-        )
-      )
-    );
-  }
-  await nativePushPluginsPromise;
-
-  let resolveToken;
-  let rejectToken;
-  const tokenPromise = new Promise((resolve, reject) => {
-    resolveToken = resolve;
-    rejectToken = reject;
-  });
-  nativeTokenWaiter = { resolve: resolveToken, reject: rejectToken };
-
-  let timeoutId;
-  try {
-    await PushNotifications.register();
-    const token = await Promise.race([
-      tokenPromise,
-      new Promise((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error('Timed out waiting for the native push token.')),
-          15000
-        );
-      }),
-    ]);
-    const registration = await registerNotificationToken({
-      platform: getCapacitorPlatform(),
-      token,
-    });
-    return {
-      status: 'granted',
-      platform: getCapacitorPlatform(),
-      token,
-      registration,
-    };
-  } finally {
-    clearTimeout(timeoutId);
-    nativeTokenWaiter = null;
-  }
-}
-
 async function requestWebNotificationPermission() {
   if (
     typeof window === 'undefined' ||
@@ -225,27 +133,17 @@ async function requestWebNotificationPermission() {
 
 export async function requestNotificationPermission() {
   try {
-    if (isCapacitorNative()) {
-      return await requestNativeNotificationPermission();
-    }
     return await requestWebNotificationPermission();
   } catch (error) {
     return {
       status: 'error',
-      platform: isCapacitorNative()
-        ? getCapacitorPlatform()
-        : 'web',
+      platform: 'web',
       error,
     };
   }
 }
 
-async function isAppInBackground() {
-  if (isCapacitorNative()) {
-    const { App } = await import(/* webpackIgnore: true */ '@capacitor/app');
-    const state = await App.getState();
-    return !state.isActive;
-  }
+function isAppInBackground() {
   return document.visibilityState !== 'visible';
 }
 
@@ -255,7 +153,7 @@ export async function triggerIncomingMessageNotification({
   roomId,
   includeContent = false,
 } = {}) {
-  if (typeof window === 'undefined' || !(await isAppInBackground())) {
+  if (typeof window === 'undefined' || !isAppInBackground()) {
     return { status: 'not-backgrounded' };
   }
 
@@ -264,28 +162,6 @@ export async function triggerIncomingMessageNotification({
       ? body.trim()
       : PRIVATE_NOTIFICATION_BODY;
   const extra = { roomId, sender };
-
-  if (isCapacitorNative()) {
-    const { LocalNotifications } = await import(
-      /* webpackIgnore: true */ '@capacitor/local-notifications'
-    );
-    const permission = await LocalNotifications.checkPermissions();
-    if (permission.display !== 'granted') {
-      return { status: 'denied', platform: getCapacitorPlatform() };
-    }
-
-    await LocalNotifications.schedule({
-      notifications: [
-        {
-          id: Math.floor(Math.random() * 2147483647),
-          title: NOTIFICATION_TITLE,
-          body: notificationBody,
-          extra,
-        },
-      ],
-    });
-    return { status: 'shown', platform: getCapacitorPlatform() };
-  }
 
   if (
     !('Notification' in window) ||

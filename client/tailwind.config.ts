@@ -1,6 +1,7 @@
 import type { Config } from "tailwindcss";
 
 const config: Config = {
+  darkMode: ["selector", '[data-theme="dark"]'],
   content: [
     "./app/**/*.{js,ts,jsx,tsx,mdx}",
     "./components/**/*.{js,ts,jsx,tsx,mdx}",
@@ -15,6 +16,8 @@ const config: Config = {
         deepobsidian: "#080C14",
         deepobsidianPanel: "#0A0D14",
         "deepobsidian-elevated": "#121824",
+        charcoalRail: "#161B22",
+        composerLight: "#E9EDF2",
 
         cyberemerald: "#10B981",
         "cyberemerald-hover": "#059669",
@@ -30,7 +33,7 @@ const config: Config = {
         slate: "#6B7280",
         slateSoft: "#9CA3AF",
 
-        border: "#E5E7EB",
+        border: "#E2E8F0",
         hairline: "rgba(255, 255, 255, 0.08)",
         "border-subtle": "rgba(255, 255, 255, 0.08)",
         "border-accent": "rgba(16, 185, 129, 0.25)",

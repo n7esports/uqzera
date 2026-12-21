@@ -11,7 +11,7 @@
     "start": "next start",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "cap:build": "next build && npx cap copy"
+    "lint": "next lint"
   },
   "dependencies": {
     "@scure/bip39": "^2.4.0",

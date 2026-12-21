@@ -29,30 +29,34 @@
   --obsidian-msg-me-border: rgba(16, 185, 129, 0.25);
   --obsidian-msg-peer: #121824;
 
-  /* UQZERA Light Theme */
-  --light-rail: #080C14;
+  --obsidian-composer: #121824;
+
+  /* UQZERA Light Theme (Charcoal Rail + Minimal Light) */
+  --light-rail: #161B22;
   --light-rail-border: rgba(255, 255, 255, 0.08);
   --light-rail-active-bg: rgba(15, 118, 110, 0.25);
   --light-rail-active-text: #2DD4BF;
   --light-rail-active-border: rgba(15, 118, 110, 0.45);
   --light-sidebar: #FFFFFF;
   --light-app-bg: #F3F4F6;
-  --light-canvas: #FFFFFF;
+  --light-canvas: #F3F4F6;
   --light-subbar: #FFFFFF;
   --light-elevated: #FFFFFF;
-  --light-input: #F8F9FB;
-  --light-subtle-surface: #F8F9FB;
-  --light-border: #E5E7EB;
-  --light-border-strong: #D1D5DB;
+  --light-input: #FFFFFF;
+  --light-composer: #E9EDF2;
+  --light-subtle-surface: #F3F4F6;
+  --light-border: #E2E8F0;
+  --light-border-strong: #CBD5E1;
   --light-text-primary: #111827;
   --light-text-secondary: #4B5563;
-  --light-text-muted: #9CA3AF;
+  --light-text-muted: #4B5563;
   --light-accent: #0F766E;
   --light-accent-hover: #0D6560;
-  --light-accent-soft: #E6F4F2;
-  --light-msg-me: #0F766E;
+  --light-accent-soft: #E6F4F1;
+  --light-msg-me: #E6F4F1;
+  --light-msg-me-border: #B2DFDB;
   --light-msg-peer: #FFFFFF;
-  --light-msg-peer-border: #E5E7EB;
+  --light-msg-peer-border: #E2E8F0;
 
   /* Default to Pure Obsidian Dark */
   --canvas: var(--obsidian-canvas);
@@ -63,6 +67,7 @@
   --surface: var(--obsidian-surface);
   --subtle-surface: var(--obsidian-elevated);
   --input: var(--obsidian-input);
+  --composer: var(--obsidian-composer);
   --border: var(--obsidian-border);
   --border-strong: var(--obsidian-border-strong);
   --text-primary: var(--obsidian-text-primary);
@@ -83,9 +88,10 @@
   --sidebar: var(--light-sidebar);
   --subbar: var(--light-subbar);
   --elevated: var(--light-elevated);
-  --surface: var(--light-subtle-surface);
+  --surface: var(--light-elevated);
   --subtle-surface: var(--light-subtle-surface);
   --input: var(--light-input);
+  --composer: var(--light-composer);
   --border: var(--light-border);
   --border-strong: var(--light-border-strong);
   --text-primary: var(--light-text-primary);
@@ -94,8 +100,9 @@
   --accent: var(--light-accent);
   --accent-hover: var(--light-accent-hover);
   --accent-soft: var(--light-accent-soft);
+  --accent-tint: var(--light-accent-soft);
   --msg-me-bg: var(--light-msg-me);
-  --msg-me-border: transparent;
+  --msg-me-border: var(--light-msg-me-border);
   --msg-peer-bg: var(--light-msg-peer);
   --msg-peer-border: var(--light-msg-peer-border);
 }
@@ -124,6 +131,9 @@ samp {
   background-color: rgba(255, 255, 255, 0.14);
   border-radius: 3px;
 }
+[data-theme="light"] .custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(17, 24, 39, 0.18);
+}
 
 /* Micro-label utility */
 .micro-label {
@@ -144,6 +154,9 @@ samp {
 /* Neutral Outline Button */
 .btn-outline {
   @apply bg-[var(--elevated)] border border-[var(--border)] text-[var(--text-primary)] hover:bg-white/[0.05] transition-colors;
+}
+[data-theme="light"] .btn-outline:hover {
+  background-color: rgba(17, 24, 39, 0.04);
 }
 
 /* Focus ring */

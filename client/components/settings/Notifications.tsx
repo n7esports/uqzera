@@ -58,9 +58,9 @@ export default function NotificationSettings() {
       </div>
 
       <div className={`rounded-2xl border p-4 ${cardBg}`}>
-        <h2 className={`text-sm font-semibold ${textPrimary}`}>Ringtone</h2>
+        <h2 className={`text-sm font-semibold ${textPrimary}`}>Notification Sounds</h2>
         <p className={`mt-1 text-xs ${textMuted}`}>
-          Play sound for incoming messages.
+          Play a sound for incoming messages.
         </p>
         <div className="mt-3 flex items-center justify-between gap-4">
           <span className={`text-xs ${textSecondary}`}>{ringtone ? "On" : "Off"}</span>
@@ -68,7 +68,7 @@ export default function NotificationSettings() {
             checked={ringtone}
             onChange={setRingtone}
             isLight={isLight}
-            label="Toggle ringtone"
+            label="Toggle notification sounds"
           />
         </div>
       </div>

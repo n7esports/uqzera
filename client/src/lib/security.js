@@ -22,29 +22,7 @@ const sensitiveStateCleanups = new Set();
 let wipeGeneration = 0;
 let wipeInProgress = false;
 
-function isCapacitorNative() {
-  try {
-    // eslint-disable-next-line no-undef
-    return typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() === true;
-  } catch {
-    return false;
-  }
-}
-
 async function getStorage(key = PASSCODE_STORAGE_KEY) {
-  if (isCapacitorNative()) {
-    // Use a variable specifier so webpack does not try to bundle this at build time.
-    const mod = '@capacitor/preferences';
-    const { Preferences } = await import(/* webpackIgnore: true */ mod);
-    return {
-      get: async () =>
-        (await Preferences.get({ key })).value,
-      set: async (value) =>
-        Preferences.set({ key, value }),
-      remove: async () => Preferences.remove({ key }),
-    };
-  }
-
   if (typeof window === 'undefined' || !window.localStorage) {
     throw new Error('Passcode storage is unavailable in this environment.');
   }
@@ -581,37 +559,8 @@ async function clearWebSessionData(preservePasscodes) {
   return errors;
 }
 
-async function clearNativeSessionData(preservePasscodes) {
-  if (!isCapacitorNative()) return [];
-
-  try {
-    const mod = '@capacitor/preferences';
-    const { Preferences } = await import(/* webpackIgnore: true */ mod);
-    if (!preservePasscodes) {
-      await Preferences.clear();
-      return [];
-    }
-
-    const { keys } = await Preferences.keys();
-    await Promise.all(
-      keys
-        .filter(
-          (key) =>
-            key !== PASSCODE_STORAGE_KEY && key !== FAILURE_STORAGE_KEY
-        )
-        .map((key) => Preferences.remove({ key }))
-    );
-    return [];
-  } catch (error) {
-    return [error];
-  }
-}
-
 async function clearSessionData({ preservePasscodes }) {
-  const errors = [
-    ...(await clearWebSessionData(preservePasscodes)),
-    ...(await clearNativeSessionData(preservePasscodes)),
-  ];
+  const errors = await clearWebSessionData(preservePasscodes);
   if (errors.length) {
     throw new AggregateError(errors, 'Could not completely clear local session data.');
   }

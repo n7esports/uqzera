@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Wifi,
@@ -18,24 +19,42 @@ import {
   Tablet,
   Trash2,
   Edit2,
+  Settings,
+  User,
+  Palette,
+  Shield,
+  Scale,
+  ExternalLink,
+  ArrowLeft,
 } from "lucide-react";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useVaultStore } from "../store/useVaultStore";
 import BoxQRCode from "./icons/BoxQRCode";
+import {
+  TermsContent,
+  PrivacyContent,
+  CopyrightContent,
+} from "./legal/LegalContent";
 
 export type SettingsSection =
   | "linked-devices"
   | "account"
   | "appearance"
   | "notifications"
-  | "privacy";
+  | "privacy"
+  | "terms"
+  | "legal";
 
 export function SettingsView({
   section,
+  onSelectSection,
   onClose,
+  onBack,
 }: {
-  section: SettingsSection;
+  section: SettingsSection | null;
+  onSelectSection?: (_section: SettingsSection | null) => void;
   onClose?: () => void;
+  onBack?: () => void;
 }) {
   const router = useRouter();
   const {
@@ -160,7 +179,7 @@ export function SettingsView({
 
   const handleSignOut = () => {
     lockVault();
-    router.replace("/lock");
+    router.replace("/chats");
   };
 
   const deviceModel =
@@ -432,125 +451,123 @@ export function SettingsView({
       </div>
 
       {showExportModal && exportData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70">
+        <div
+          className={`w-full rounded-2xl border ${borderColor} ${bgPanel} overflow-hidden`}
+        >
           <div
-            className={`w-full max-w-md rounded-2xl border ${borderColor} ${bgPanel} overflow-hidden`}
+            className={`flex items-center justify-between border-b ${borderColor} px-4 py-3`}
           >
-            <div
-              className={`flex items-center justify-between border-b ${borderColor} px-4 py-3`}
+            <h3 className={`text-sm font-semibold ${textPrimary}`}>
+              Export Identity
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowExportModal(false)}
+              aria-label="Close export panel"
+              className={`flex h-7 w-7 items-center justify-center rounded-lg ${textMuted} ${hoverBg}`}
             >
-              <h3 className={`text-base font-semibold ${textPrimary}`}>
-                Export Identity
-              </h3>
+              <X className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
+          <div className="p-4 space-y-3">
+            <p className={`text-xs ${textSecondary}`}>
+              Save this file securely. It contains your encrypted identity.
+            </p>
+            <textarea
+              value={exportData}
+              readOnly
+              rows={6}
+              className={`w-full font-mono text-xs rounded-lg border ${borderColor} ${bgPrimary} px-3 py-2 ${textPrimary} outline-none`}
+            />
+            <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setShowExportModal(false)}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg ${textMuted} ${hoverBg}`}
+                onClick={async () => {
+                  await navigator.clipboard.writeText(exportData);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+                className={`flex-1 py-2 rounded-lg border ${borderColor} ${bgPrimary} ${textPrimary} text-xs font-medium ${hoverBg}`}
               >
-                <X className="h-5 w-5" strokeWidth={2} />
+                Copy to Clipboard
               </button>
-            </div>
-            <div className="p-4 space-y-4">
-              <p className={`text-sm ${textSecondary}`}>
-                Save this file securely. It contains your encrypted identity.
-              </p>
-              <textarea
-                value={exportData}
-                readOnly
-                rows={8}
-                className={`w-full font-mono text-xs rounded-lg border ${borderColor} bg-[#0A0D14] px-3 py-2 ${textPrimary} outline-none`}
-              />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(exportData);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1500);
-                  }}
-                  className={`flex-1 py-2 rounded-lg border ${borderColor} bg-[#0A0D14] ${textPrimary} text-sm font-medium ${hoverBg}`}
-                >
-                  Copy to Clipboard
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const blob = new Blob([exportData], {
-                      type: "application/json",
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = url;
-                    a.download = `uqzera-identity-${Date.now()}.json`;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                    setShowExportModal(false);
-                  }}
-                  className={`flex-1 py-2 rounded-lg ${accentSolid} text-sm font-semibold ${accentHover}`}
-                >
-                  Download
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const blob = new Blob([exportData], {
+                    type: "application/json",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `uqzera-identity-${Date.now()}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setShowExportModal(false);
+                }}
+                className={`flex-1 py-2 rounded-lg ${accentSolid} text-xs font-semibold ${accentHover}`}
+              >
+                Download
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {importJson && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70">
+        <div
+          className={`w-full rounded-2xl border ${borderColor} ${bgPanel} overflow-hidden`}
+        >
           <div
-            className={`w-full max-w-md rounded-2xl border ${borderColor} ${bgPanel} overflow-hidden`}
+            className={`flex items-center justify-between border-b ${borderColor} px-4 py-3`}
           >
-            <div
-              className={`flex items-center justify-between border-b ${borderColor} px-4 py-3`}
+            <h3 className={`text-sm font-semibold ${textPrimary}`}>
+              Import Identity
+            </h3>
+            <button
+              type="button"
+              onClick={() => setImportJson("")}
+              aria-label="Close import panel"
+              className={`flex h-7 w-7 items-center justify-center rounded-lg ${textMuted} ${hoverBg}`}
             >
-              <h3 className={`text-base font-semibold ${textPrimary}`}>
-                Import Identity
-              </h3>
+              <X className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
+          <div className="p-4 space-y-3">
+            <p className={`text-xs ${textSecondary}`}>
+              Paste the exported identity JSON or select a file.
+            </p>
+            <textarea
+              value={importJson}
+              onChange={(e) => setImportJson(e.target.value)}
+              rows={5}
+              className={`w-full font-mono text-xs rounded-lg border ${borderColor} ${bgPrimary} px-3 py-2 ${textPrimary} outline-none focus:border-[#10B981]`}
+              placeholder="Paste identity JSON here..."
+            />
+            {importError && (
+              <p className="text-xs text-red-400">{importError}</p>
+            )}
+            {importSuccess && (
+              <p className={`text-xs ${accent}`}>
+                Identity imported successfully!
+              </p>
+            )}
+            <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setImportJson("")}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg ${textMuted} ${hoverBg}`}
+                className={`flex-1 py-2 rounded-lg border ${borderColor} ${bgPrimary} ${textPrimary} text-xs font-medium ${hoverBg}`}
               >
-                <X className="h-5 w-5" strokeWidth={2} />
+                Cancel
               </button>
-            </div>
-            <div className="p-4 space-y-4">
-              <p className={`text-sm ${textSecondary}`}>
-                Paste the exported identity JSON or select a file.
-              </p>
-              <textarea
-                value={importJson}
-                onChange={(e) => setImportJson(e.target.value)}
-                rows={6}
-                className={`w-full font-mono text-xs rounded-lg border ${borderColor} bg-[#0A0D14] px-3 py-2 ${textPrimary} outline-none focus:border-[#10B981]`}
-                placeholder="Paste identity JSON here..."
-              />
-              {importError && (
-                <p className="text-sm text-red-400">{importError}</p>
-              )}
-              {importSuccess && (
-                <p className={`text-sm ${accent}`}>
-                  Identity imported successfully!
-                </p>
-              )}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setImportJson("")}
-                  className={`flex-1 py-2 rounded-lg border ${borderColor} bg-[#0A0D14] ${textPrimary} text-sm font-medium ${hoverBg}`}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleImportIdentity}
-                  disabled={importSuccess}
-                  className={`flex-1 py-2 rounded-lg ${accentSolid} text-sm font-semibold ${accentHover} disabled:opacity-50`}
-                >
-                  {importSuccess ? "Imported" : "Import Identity"}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleImportIdentity}
+                disabled={importSuccess}
+                className={`flex-1 py-2 rounded-lg ${accentSolid} text-xs font-semibold ${accentHover} disabled:opacity-50`}
+              >
+                {importSuccess ? "Imported" : "Import Identity"}
+              </button>
             </div>
           </div>
         </div>
@@ -889,6 +906,117 @@ export function SettingsView({
     </div>
   );
 
+  const renderTerms = () => (
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Link
+          href="/legal/terms"
+          className={`inline-flex items-center gap-1.5 text-xs font-medium ${accent} hover:underline`}
+        >
+          Open standalone page
+          <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </Link>
+      </div>
+      <TermsContent />
+    </div>
+  );
+
+  const renderLegal = () => (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-center justify-end gap-4">
+        <Link
+          href="/legal/privacy"
+          className={`inline-flex items-center gap-1.5 text-xs font-medium ${accent} hover:underline`}
+        >
+          Standalone Privacy Policy
+          <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </Link>
+        <Link
+          href="/legal/copyright"
+          className={`inline-flex items-center gap-1.5 text-xs font-medium ${accent} hover:underline`}
+        >
+          Standalone Copyright Policy
+          <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </Link>
+      </div>
+      <PrivacyContent />
+      <CopyrightContent />
+    </div>
+  );
+
+  if (!section) {
+    const quickCtas: {
+      id: SettingsSection;
+      label: string;
+      Icon: React.ComponentType<{ className?: string; strokeWidth?: string | number }>;
+    }[] = [
+      { id: "account", label: "Account", Icon: User },
+      { id: "appearance", label: "Appearance", Icon: Palette },
+      { id: "privacy", label: "Privacy", Icon: Shield },
+      { id: "terms", label: "Legal & Terms", Icon: Scale },
+    ];
+
+    return (
+      <div
+        className={`flex h-full w-full flex-col items-center justify-between ${bgPrimary} px-6 py-10 overflow-y-auto custom-scrollbar`}
+      >
+        <div className="flex flex-1 flex-col items-center justify-center text-center max-w-md w-full">
+          <div
+            className={`mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border ${borderColor} ${bgPanel}`}
+          >
+            <Settings className={`h-8 w-8 ${accent}`} strokeWidth={1.5} />
+          </div>
+          <h1 className={`text-2xl font-semibold tracking-tight ${textPrimary}`}>
+            Settings
+          </h1>
+          <p className={`mt-2 text-sm ${textMuted}`}>
+            Manage your profile, theme, privacy, and legal preferences.
+          </p>
+
+          <div className="mt-7 grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {quickCtas.map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSelectSection?.(id)}
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border px-3 py-3.5 text-xs font-medium transition-colors ${borderColor} ${bgPanel} ${textPrimary} ${hoverBg}`}
+              >
+                <Icon className={`h-4 w-4 ${accent}`} strokeWidth={1.6} />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <footer className={`mt-8 flex flex-wrap items-center justify-center gap-1.5 text-xs ${textMuted}`}>
+          <span>© 2026 UQZERA</span>
+          <span>·</span>
+          <Link href="/legal/terms" className="hover:underline">
+            Terms
+          </Link>
+          <span>·</span>
+          <Link href="/legal/privacy" className="hover:underline">
+            Privacy Policy
+          </Link>
+          <span>·</span>
+          <Link href="/legal/copyright" className="hover:underline">
+            Copyright
+          </Link>
+        </footer>
+      </div>
+    );
+  }
+
+  const sectionTitles: Record<SettingsSection, string> = {
+    "linked-devices": "Linked Devices",
+    account: "Account",
+    appearance: "Appearance",
+    notifications: "Notifications",
+    privacy: "Privacy",
+    terms: "Terms & Conditions",
+    legal: "Privacy Policy & Copyright",
+  };
+
   return (
     <div
       className={`flex h-full w-full flex-col ${bgPrimary} p-5 md:p-10 overflow-y-auto custom-scrollbar`}
@@ -896,13 +1024,25 @@ export function SettingsView({
       <div
         className={`flex items-center justify-between mb-6 pb-5 border-b ${borderColor}`}
       >
-        <div>
-          <h1 className={`text-xl font-semibold ${textPrimary} capitalize`}>
-            {section.replace("-", " ")}
-          </h1>
-          <p className={`text-xs ${textSecondary} mt-1`}>
-            Configure your secure workspace parameters.
-          </p>
+        <div className="flex items-center gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to settings list"
+              className={`grid h-9 w-9 place-items-center rounded-xl border md:hidden ${borderColor} ${bgPanel} ${hoverBg} ${textSecondary} transition`}
+            >
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          )}
+          <div>
+            <h1 className={`text-xl font-semibold ${textPrimary}`}>
+              {sectionTitles[section]}
+            </h1>
+            <p className={`text-xs ${textSecondary} mt-1`}>
+              Configure your secure workspace parameters.
+            </p>
+          </div>
         </div>
         {onClose && (
           <button
@@ -922,6 +1062,8 @@ export function SettingsView({
         {section === "appearance" && renderAppearance()}
         {section === "notifications" && renderNotifications()}
         {section === "privacy" && renderPrivacy()}
+        {section === "terms" && renderTerms()}
+        {section === "legal" && renderLegal()}
       </div>
     </div>
   );

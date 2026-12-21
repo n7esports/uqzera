@@ -141,6 +141,25 @@ export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const nonce = generateNonce();
 
+  // Redirect removed passphrase/lock/onboarding gates cleanly to /chats.
+  if (
+    path === "/lock" ||
+    path.startsWith("/lock/") ||
+    path === "/unlock" ||
+    path.startsWith("/unlock/") ||
+    path === "/setup" ||
+    path.startsWith("/setup/") ||
+    path === "/onboarding" ||
+    path.startsWith("/onboarding/")
+  ) {
+    const redirectUrl = new URL("/chats", request.url);
+    const response = NextResponse.redirect(redirectUrl);
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    response.headers.set("X-Frame-Options", "DENY");
+    response.headers.set("Referrer-Policy", "no-referrer");
+    return response;
+  }
+
   // Loose End 1 (F-02): protect authenticated routes; redirect unauthenticated users to sign-in.
   if (process.env.NEXT_PUBLIC_LEGACY_AUTH === "true" && path.startsWith("/chats")) {
     if (!(await hasValidSession(request))) {
@@ -185,20 +204,12 @@ export async function middleware(request: NextRequest) {
     });
   }
 
-  // CSP in production: nonce-based for scripts; connect to Supabase and relay;
-  // allow service worker for push.
-  // Known inline script hashes from deployed app (Next.js hydration + app scripts).
-  const inlineHashes = [
-    "sha256-Q+8tPsjVtiDsjF/Cv8FMOpg2Yg91oKFKDAJat1PPb2g=",
-    "sha256-iBHaZGFqud0wskX+6DuA+ySrJkXX4XPcebKbQ9poYqQ=",
-    "sha256-jbxGn8ke4sYjigvuR2vvtKGaYTc5IeraFrT2KhPRcGY=",
-    "sha256-aHaO8UGI2gdjWrMLnZqqafYckg3/17MYJaKxe6243yo=",
-    "sha256-GEKJvKBHhAEcI31HO0dtQflA2216332e4Bv7g7YihfY=",
-  ];
+  // CSP in production: allow self, Next.js static/RSC inline hydration scripts,
+  // and WebAssembly (libsodium + sql.js); connect to Supabase and relay.
   const cspDirectives = isProduction
     ? [
         "default-src 'self'",
-        `script-src 'self' 'nonce-${nonce}' ${inlineHashes.join(" ")}`,
+        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: https:",
         "connect-src 'self' https: wss:",

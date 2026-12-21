@@ -2,14 +2,13 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import IconRail from "@/components/shell/IconRail";
 import { SettingsSidebar } from "@/components/settings/SettingsSidebar";
 import { SettingsView, type SettingsSection } from "@/components/SettingsView";
 import { useSettingsStore } from "@/store/useSettingsStore";
 
-const DEFAULT_SECTION: SettingsSection = "linked-devices";
-
 export default function SettingsPage() {
-  const [section, setSection] = useState<SettingsSection>(DEFAULT_SECTION);
+  const [section, setSection] = useState<SettingsSection | null>(null);
   const theme = useSettingsStore((s) => s.theme);
   const router = useRouter();
   const isLight = theme === "light";
@@ -20,13 +19,38 @@ export default function SettingsPage() {
         isLight ? "bg-[#F8F9FB]" : "bg-[#080C14]"
       }`}
     >
-      <SettingsSidebar active={section} onSelect={setSection} />
+      {/* Left Icon Rail (3-pane shell) */}
+      <IconRail
+        onOpenContacts={() => router.push("/chats")}
+        onOpenGuide={() => router.push("/chats")}
+        onOpenSettings={() => setSection(null)}
+        onOpenIdentity={() => setSection("account")}
+        className="hidden md:flex w-16 shrink-0"
+      />
+
+      {/* Middle Settings Sidebar */}
+      <div
+        className={`${
+          section ? "hidden md:flex" : "flex"
+        } h-full w-full shrink-0 md:w-80`}
+      >
+        <SettingsSidebar active={section} onSelect={setSection} />
+      </div>
+
+      {/* Right Settings Canvas */}
       <main
-        className={`min-h-0 min-w-0 flex-1 overflow-hidden ${
+        className={`${
+          section ? "flex" : "hidden md:flex"
+        } min-h-0 min-w-0 flex-1 overflow-hidden ${
           isLight ? "bg-white" : "bg-[#0A0D14]"
         }`}
       >
-        <SettingsView section={section} onClose={() => router.push("/chats")} />
+        <SettingsView
+          section={section}
+          onSelectSection={setSection}
+          onBack={() => setSection(null)}
+          onClose={() => router.push("/chats")}
+        />
       </main>
     </div>
   );

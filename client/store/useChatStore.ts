@@ -85,6 +85,11 @@ export interface ChatState {
   ensurePrivateNotes: () => Promise<ChatSummary>;
   updateChat: (chatId: string, patch: Partial<ChatSummary>) => Promise<ChatSummary | null>;
   clearChatMessages: (chatId: string) => Promise<void>;
+  toggleMessageReaction: (chatId: string, messageId: string, emoji: string) => void;
+  toggleMessagePin: (chatId: string, messageId: string) => void;
+  toggleMessageStar: (chatId: string, messageId: string) => void;
+  deleteMessage: (chatId: string, messageId: string, scope: "me" | "everyone") => void;
+  deleteMessages: (chatId: string, messageIds: string[]) => void;
 
   // Notes actions
   notes: Note[];
@@ -701,6 +706,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         timestamp,
         outgoing: true,
         attachment: message.attachment,
+        ...(store.ephemeralTtl > 0 ? { ephemeralTimer: store.ephemeralTtl } : {}),
+        ...(store.replyTo ? { replyTo: store.replyTo } : {}),
       };
 
       await sqliteStore.saveMessage(newMessage as any);
@@ -712,6 +719,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.messagesMap,
           [chatId]: [...(state.messagesMap[chatId] || []), newMessage],
         },
+        replyTo: null,
       }));
     } catch (error) {
       set({
@@ -875,6 +883,84 @@ export const useChatStore = create<ChatState>((set, get) => ({
       });
       throw error;
     }
+  },
+
+  toggleMessageReaction: (chatId, messageId, emoji) => {
+    set((state) => {
+      const list = state.messagesMap[chatId] || [];
+      const nextList = list.map((msg) => {
+        if (msg.id !== messageId) return msg;
+        const current: string[] = Array.isArray(msg.reactions) ? msg.reactions : [];
+        const exists = current.includes(emoji);
+        const reactions = exists ? current.filter((e) => e !== emoji) : [...current, emoji];
+        return { ...msg, reactions };
+      });
+      return {
+        messagesMap: {
+          ...state.messagesMap,
+          [chatId]: nextList,
+        },
+      };
+    });
+  },
+
+  toggleMessagePin: (chatId, messageId) => {
+    set((state) => {
+      const list = state.messagesMap[chatId] || [];
+      const nextList = list.map((msg) =>
+        msg.id === messageId ? { ...msg, pinned: !msg.pinned } : msg,
+      );
+      return {
+        messagesMap: {
+          ...state.messagesMap,
+          [chatId]: nextList,
+        },
+      };
+    });
+  },
+
+  toggleMessageStar: (chatId, messageId) => {
+    set((state) => {
+      const list = state.messagesMap[chatId] || [];
+      const nextList = list.map((msg) =>
+        msg.id === messageId ? { ...msg, starred: !msg.starred } : msg,
+      );
+      return {
+        messagesMap: {
+          ...state.messagesMap,
+          [chatId]: nextList,
+        },
+      };
+    });
+  },
+
+  deleteMessage: (chatId, messageId, scope) => {
+    set((state) => {
+      const list = state.messagesMap[chatId] || [];
+      const nextList =
+        scope === "everyone"
+          ? list.filter((msg) => msg.id !== messageId)
+          : list.filter((msg) => msg.id !== messageId);
+      return {
+        messagesMap: {
+          ...state.messagesMap,
+          [chatId]: nextList,
+        },
+      };
+    });
+  },
+
+  deleteMessages: (chatId, messageIds) => {
+    const idSet = new Set(messageIds);
+    set((state) => {
+      const list = state.messagesMap[chatId] || [];
+      return {
+        messagesMap: {
+          ...state.messagesMap,
+          [chatId]: list.filter((msg) => !idSet.has(msg.id)),
+        },
+      };
+    });
   },
 
   setActiveNoteId: (id) => set({ activeNoteId: id }),

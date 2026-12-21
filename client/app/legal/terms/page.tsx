@@ -1,18 +1,10 @@
-import { Metadata } from "next";
+import type { Metadata } from "next";
+import { LegalDocumentPage } from "@/components/legal/LegalContent";
 
 export const metadata: Metadata = {
-  title: "Terms of Service",
+  title: "Terms & Conditions · UQZERA",
 };
 
 export default function TermsPage() {
-  return (
-    <main id="main" className="bg-base p-6">
-        <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
-          Terms of Service
-        </h1>
-        <p className="mt-3 max-w-2xl text-sm text-secondary">
-          By using UQZERA, you agree not to misuse the service or attempt to break its encryption guarantees. These terms cover acceptable use, liability limits, and dispute resolution.
-        </p>
-      </main>
-  );
+  return <LegalDocumentPage active="terms" />;
 }

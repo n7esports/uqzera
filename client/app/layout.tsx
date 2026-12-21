@@ -42,14 +42,24 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('uqzera-theme');if(t!=='light'&&t!=='dark'){var s=localStorage.getItem('uqzera-settings');if(s){var p=JSON.parse(s);var st=p&&p.state&&p.state.theme;if(st==='light'||st==='dark')t=st;}}if(t!=='light'&&t!=='dark')t='dark';var d=document.documentElement;d.setAttribute('data-theme',t);d.classList.toggle('dark',t==='dark');d.classList.toggle('light',t==='light');}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
+
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${geist.variable} ${jetbrainsMono.variable}`}>
-      <body className={`${geist.className} min-h-screen text-primary font-sans antialiased`}>
+    <html
+      lang="en"
+      data-theme="dark"
+      suppressHydrationWarning
+      className={`${geist.variable} ${jetbrainsMono.variable}`}
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className={`${geist.className} min-h-screen bg-[var(--canvas)] text-[var(--text-primary)] font-sans antialiased`}>
         <Providers>
           <OverlayProvider>
             {children}

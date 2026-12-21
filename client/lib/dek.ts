@@ -3,6 +3,7 @@ import { initCrypto } from "./crypto";
 import { validateRecoveryPhrase } from "./recovery";
 import {
   database,
+  getOrCreateLocalVaultKey,
   registerVaultWipeCleanup,
   type DEKVaultRecord,
   type EncryptedValue,
@@ -36,6 +37,17 @@ function trackDEK(dek: Uint8Array): Uint8Array {
 export function clearDEKMemory(): void {
   for (const dek of activeDEKs) dek.fill(0);
   activeDEKs.clear();
+}
+
+/**
+ * Loads or auto-generates the 32-byte device DEK protected by the
+ * non-extractable IndexedDB wrapping key, with read migration fallback for
+ * legacy `cloak.vault-key.v1` / `cloak-vault-wrapper` records.
+ */
+export async function getOrCreateSeamlessDEK(): Promise<Uint8Array> {
+  const dek = await getOrCreateLocalVaultKey();
+  assertDEK(dek);
+  return trackDEK(dek);
 }
 
 export function getLockFailureDelay(failedAttempts: number): number {
