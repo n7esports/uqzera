@@ -49,7 +49,7 @@ export default function AppShell({
   const avatarInitials = getInitials(displayName);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--canvas)] md:w-auto md:flex-row">
+    <div className="flex h-[var(--app-height,100dvh)] md:h-full min-h-0 w-full flex-col overflow-hidden overflow-x-hidden bg-[var(--canvas)] md:w-auto md:flex-row">
       <IconRail
         onOpenChats={onOpenChats}
         onOpenContacts={onAddContactRequest}

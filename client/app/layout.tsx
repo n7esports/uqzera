@@ -40,6 +40,10 @@ export const viewport: Viewport = {
   themeColor: '#0A0D14',
   width: 'device-width',
   initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: 'cover',
+  interactiveWidget: 'resizes-content',
 };
 
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('uqzera-theme');if(t!=='light'&&t!=='dark'){var s=localStorage.getItem('uqzera-settings');if(s){var p=JSON.parse(s);var st=p&&p.state&&p.state.theme;if(st==='light'||st==='dark')t=st;}}if(t!=='light'&&t!=='dark')t='dark';var d=document.documentElement;d.setAttribute('data-theme',t);d.classList.toggle('dark',t==='dark');d.classList.toggle('light',t==='light');}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
@@ -59,7 +63,7 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className={`${geist.className} min-h-screen bg-[var(--canvas)] text-[var(--text-primary)] font-sans antialiased`}>
+      <body className={`${geist.className} h-[var(--app-height,100dvh)] overflow-hidden bg-[var(--canvas)] text-[var(--text-primary)] font-sans antialiased`}>
         <Providers>
           <OverlayProvider>
             {children}

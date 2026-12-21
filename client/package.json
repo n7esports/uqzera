@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@scure/bip39": "^2.4.0",
-    "@supabase/supabase-js": "^2.119.0",
     "@types/bcryptjs": "^2.4.6",
     "@types/sql.js": "^1.4.11",
     "bcryptjs": "^3.0.3",

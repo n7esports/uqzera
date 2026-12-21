@@ -166,22 +166,14 @@ export async function middleware(request: NextRequest) {
     path === "/setup" ||
     path.startsWith("/setup/") ||
     path === "/onboarding" ||
-    path.startsWith("/onboarding/")
+    path.startsWith("/onboarding/") ||
+    path === "/auth" ||
+    path.startsWith("/auth/")
   ) {
     const redirectUrl = new URL("/chats", request.url);
     const response = NextResponse.redirect(redirectUrl);
     applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
     return response;
-  }
-
-  // Loose End 1 (F-02): protect authenticated routes; redirect unauthenticated users to sign-in.
-  if (process.env.NEXT_PUBLIC_LEGACY_AUTH === "true" && path.startsWith("/chats")) {
-    if (!(await hasValidSession(request))) {
-      const redirectUrl = new URL("/auth/sign-in", request.url);
-      const response = NextResponse.redirect(redirectUrl);
-      applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
-      return response;
-    }
   }
 
   // Maintenance / forbidden pages (always enforce CSP, Permissions-Policy, and HSTS in prod)

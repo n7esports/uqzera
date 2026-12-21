@@ -1,23 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SignJWT } from "jose/jwt/sign";
 import { POST as uploadPOST } from "@/app/api/upload/route";
-import { POST as consentPOST } from "@/app/api/consent/route";
-
-const mockGetUser = vi.fn();
-const mockCreateClient = vi.fn((_url: string, _key: string) => ({
-  auth: {
-    getUser: (token: string) => mockGetUser(token),
-  },
-}));
-
-vi.mock("@supabase/supabase-js", () => ({
-  createClient: (url: string, key: string) => mockCreateClient(url, key),
-}));
 
 const SESSION_SECRET = "u".repeat(48);
 const UPLOAD_HMAC_SECRET = "h".repeat(32);
-const SUPABASE_URL = "https://example.supabase.co";
-const SERVICE_KEY = "test-service-role-key";
 
 const VALID_PNG = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -68,17 +54,10 @@ async function buildUploadRequest(options: {
   });
 }
 
-function makeForgedJwt(sub: string): string {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub, role: "authenticated" })).toString("base64url");
-  return `${header}.${payload}.forged-signature`;
-}
 
 beforeEach(() => {
   vi.stubEnv("SESSION_SECRET", SESSION_SECRET);
   vi.stubEnv("UPLOAD_HMAC_SECRET", UPLOAD_HMAC_SECRET);
-  vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", SUPABASE_URL);
-  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", SERVICE_KEY);
   vi.clearAllMocks();
 });
 
@@ -236,160 +215,3 @@ describe("POST /api/upload", () => {
   });
 });
 
-describe("POST /api/consent", () => {
-  it("rejects invalid JSON and invalid schema payloads with 400", async () => {
-    const badJson = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{bad",
-      })
-    );
-    expect(badJson.status).toBe(400);
-    expect(await badJson.json()).toEqual({ error: "Invalid JSON" });
-
-    const badSchema = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "invalid_kind", version: "1.0", granted: true }),
-      })
-    );
-    expect(badSchema.status).toBe(400);
-    expect((await badSchema.json()).error).toBe("Validation failed");
-  });
-
-  it("rejects invalid Bearer JWT with 401 without trusting unverified sub claim", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    mockGetUser.mockResolvedValueOnce({
-      data: { user: null },
-      error: { message: "invalid JWT" },
-    });
-
-    const forged = makeForgedJwt("spoofed-admin-id");
-    const res = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${forged}`,
-        },
-        body: JSON.stringify({ kind: "privacy", version: "1.0", granted: true }),
-      })
-    );
-
-    expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: "Unauthorized" });
-    expect(mockGetUser).toHaveBeenCalledWith(forged);
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it("uses verified user.id from Supabase Auth instead of untrusted token claims", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("[]", { status: 201 }));
-    mockGetUser.mockResolvedValueOnce({
-      data: { user: { id: "verified-user-123" } },
-      error: null,
-    });
-
-    const token = makeForgedJwt("untrusted-sub");
-    const res = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${token}`,
-          cookie: "anon_id=anon-abc",
-        },
-        body: JSON.stringify({ kind: "tos", version: "2.0", granted: true }),
-      })
-    );
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchSpy.mock.calls[0];
-    expect(url).toBe(`${SUPABASE_URL}/rest/v1/consent_log`);
-    expect(JSON.parse(String(init?.body))).toEqual({
-      kind: "tos",
-      version: "2.0",
-      granted: true,
-      user_id: "verified-user-123",
-      anon_id: "anon-abc",
-    });
-  });
-
-  it("accepts anonymous consent with null user_id", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("[]", { status: 201 }));
-
-    const res = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: "anon_id=anon-only",
-        },
-        body: JSON.stringify({ kind: "cookies", version: "1.0", granted: false }),
-      })
-    );
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    const [, init] = fetchSpy.mock.calls[0];
-    expect(JSON.parse(String(init?.body))).toEqual({
-      kind: "cookies",
-      version: "1.0",
-      granted: false,
-      user_id: null,
-      anon_id: "anon-only",
-    });
-  });
-
-  it("does not leak raw DB errors on non-ok REST response", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response('ERROR: relation "consent_log" failed at pg_exec.c:44', {
-        status: 500,
-      })
-    );
-
-    const res = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "privacy", version: "1.0", granted: true }),
-      })
-    );
-
-    expect(res.status).toBe(500);
-    const body = await res.text();
-    expect(JSON.parse(body)).toEqual({ error: "Database insert failed" });
-    expect(body).not.toContain("consent_log");
-    expect(body).not.toContain("pg_exec");
-  });
-
-  it("does not leak stack traces when fetch throws", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(
-      new Error("connect ECONNREFUSED 10.0.0.5:5432\n    at internal/net.ts:12")
-    );
-
-    const res = await consentPOST(
-      new Request("http://localhost/api/consent", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "marketing", version: "1.0", granted: false }),
-      })
-    );
-
-    expect(res.status).toBe(500);
-    const body = await res.text();
-    expect(JSON.parse(body)).toEqual({ error: "internal server error" });
-    expect(body).not.toContain("ECONNREFUSED");
-    expect(body).not.toContain("10.0.0.5");
-    expect(body).not.toContain("internal/net.ts");
-  });
-});

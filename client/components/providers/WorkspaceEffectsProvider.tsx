@@ -40,6 +40,40 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
     }
   }, [reduceMotion]);
 
+  // iOS VisualViewport lock: prevent keyboard scroll-shift and pinch-zoom jitter
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      const height = vv ? Math.round(vv.height) : window.innerHeight;
+      if (height > 0) {
+        document.documentElement.style.setProperty("--app-height", `${height}px`);
+      }
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+
+    const preventGesture = (event: Event) => {
+      event.preventDefault();
+    };
+
+    syncViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", syncViewport);
+    document.addEventListener("gesturestart", preventGesture, { passive: false });
+
+    return () => {
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+      document.removeEventListener("gesturestart", preventGesture);
+    };
+  }, []);
+
   // Privacy Curtain on visibilitychange / window blur
   useEffect(() => {
     if (!privacyCurtain) {

@@ -102,7 +102,7 @@ function SettingsPageInner() {
   }, [router]);
 
   return (
-    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--canvas)] md:flex-row">
+    <div className="flex h-[var(--app-height,100dvh)] overflow-x-hidden w-full flex-col overflow-hidden bg-[var(--canvas)] md:flex-row">
       {/* Left Icon Rail (3-pane shell, self-routing) */}
       <IconRail
         onOpenSettings={handleClearSection}
