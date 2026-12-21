@@ -1,7 +1,11 @@
 {
-  "appId": "com.UQZERA.messenger",
+  "appId": "com.uqzera.messenger",
   "appName": "UQZERA",
-  "webDir": ".next",
+  "webDir": "out",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
   "plugins": {
     "StatusBar": {
       "overlaysWebView": true,

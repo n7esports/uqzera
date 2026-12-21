@@ -1,47 +1,35 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useState } from "react";
 import QRCode from "qrcode";
-import IconKey from "./IconKey";
-
-const DARK = "#064e3b";
-const EMERALD = "#10B981";
+import { KeyIcon as IconKey } from "./outline/KeyIcon";
 
 export default function BoxQRCode({ payload, size = 256 }: { payload: string; size?: number }) {
+  const [svgString, setSvgString] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!payload) return;
+    QRCode.toString(payload, { type: "svg", width: size, margin: 1, errorCorrectionLevel: 'H', color: { dark: '#10B981', light: '#0A0D14' } }, (err, string) => {
+      if (!err && string) {
+        setSvgString(string);
+      }
+    });
+  }, [payload, size]);
+
   if (!payload) return null;
-  const qr = useMemo(() => QRCode.create(payload, { errorCorrectionLevel: "M" }), [payload]);
-  const n = qr.modules.size;
-  const cell = size / n;
-  const circleSize = size * 0.28;
+
   return (
-    <div className="relative inline-block" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <rect width={size} height={size} fill={DARK} rx={8} />
-        {Array.from(qr.modules.data).map((v, i) => {
-          if (!v) return null;
-          const c = i % n;
-          const r = Math.floor(i / n);
-          return (
-            <rect
-              key={i}
-              x={c * cell + cell * 0.04}
-              y={r * cell + cell * 0.04}
-              width={cell * 0.92}
-              height={cell * 0.92}
-              rx={2}
-              ry={2}
-              fill={EMERALD}
-            />
-          );
-        })}
-      </svg>
-      <div className="absolute inset-0 flex items-center justify-center">
+    <div className="relative flex overflow-hidden rounded-2xl bg-[#0A0D14] p-2" style={{ width: size, height: size, maxWidth: "100%", maxHeight: "100%" }}>
+      {svgString ? (
         <div
-          className="flex items-center justify-center rounded-full"
-          style={{ width: circleSize, height: circleSize, backgroundColor: DARK }}
-        >
-          <IconKey size={circleSize * 0.45} className="text-[#dfe2ee]" strokeWidth={2.5} />
-        </div>
+          className="w-full h-full flex items-center justify-center [&>svg]:w-full [&>svg]:h-full"
+          dangerouslySetInnerHTML={{ __html: svgString }}
+        />
+      ) : (
+        <div className="w-full h-full flex items-center justify-center text-xs text-on-surface-variant">Generating QR...</div>
+      )}
+      <div className="pointer-events-none absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-[#0A0D14] p-2">
+        <IconKey size={Math.round(size * 0.16)} className="text-accent" />
       </div>
     </div>
   );

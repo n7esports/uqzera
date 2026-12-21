@@ -2,102 +2,151 @@
 @tailwind components;
 @tailwind utilities;
 
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/geist/Geist-Regular.ttf") format("truetype");
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/geist/Geist-Medium.ttf") format("truetype");
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/fonts/geist/Geist-SemiBold.ttf") format("truetype");
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url("/fonts/geist/Geist-Bold.ttf") format("truetype");
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf") format("truetype");
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/jetbrains-mono/JetBrainsMono-Medium.ttf") format("truetype");
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/fonts/jetbrains-mono/JetBrainsMono-SemiBold.ttf") format("truetype");
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url("/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf") format("truetype");
-}
-
 :root {
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  /* Typography */
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), 'JetBrains Mono', ui-monospace, monospace;
+
+  /* Pure Obsidian Dark Theme (Default) */
+  --obsidian-frame: #080C14;
+  --obsidian-rail: #080C14;
+  --obsidian-canvas: #0A0D14;
+  --obsidian-sidebar: #0A0D14;
+  --obsidian-subbar: #080C14;
+  --obsidian-elevated: #121824;
+  --obsidian-surface: #121824;
+  --obsidian-input: #121824;
+  --obsidian-border: rgba(255, 255, 255, 0.08);
+  --obsidian-border-strong: rgba(255, 255, 255, 0.14);
+  --obsidian-text-primary: #F3F4F6;
+  --obsidian-text-secondary: #9CA3AF;
+  --obsidian-text-muted: #6B7280;
+  --obsidian-accent: #10B981;
+  --obsidian-accent-hover: #059669;
+  --obsidian-accent-teal: #0F766E;
+  --obsidian-accent-tint: rgba(16, 185, 129, 0.12);
+  --obsidian-msg-me: rgba(15, 118, 110, 0.20);
+  --obsidian-msg-me-border: rgba(16, 185, 129, 0.25);
+  --obsidian-msg-peer: #121824;
+
+  /* UQZERA Light Theme */
+  --light-rail: #080C14;
+  --light-rail-border: rgba(255, 255, 255, 0.08);
+  --light-rail-active-bg: rgba(15, 118, 110, 0.25);
+  --light-rail-active-text: #2DD4BF;
+  --light-rail-active-border: rgba(15, 118, 110, 0.45);
+  --light-sidebar: #FFFFFF;
+  --light-app-bg: #F3F4F6;
+  --light-canvas: #FFFFFF;
+  --light-subbar: #FFFFFF;
+  --light-elevated: #FFFFFF;
+  --light-input: #F8F9FB;
+  --light-subtle-surface: #F8F9FB;
+  --light-border: #E5E7EB;
+  --light-border-strong: #D1D5DB;
+  --light-text-primary: #111827;
+  --light-text-secondary: #4B5563;
+  --light-text-muted: #9CA3AF;
+  --light-accent: #0F766E;
+  --light-accent-hover: #0D6560;
+  --light-accent-soft: #E6F4F2;
+  --light-msg-me: #0F766E;
+  --light-msg-peer: #FFFFFF;
+  --light-msg-peer-border: #E5E7EB;
+
+  /* Default to Pure Obsidian Dark */
+  --canvas: var(--obsidian-canvas);
+  --rail: var(--obsidian-rail);
+  --sidebar: var(--obsidian-sidebar);
+  --subbar: var(--obsidian-subbar);
+  --elevated: var(--obsidian-elevated);
+  --surface: var(--obsidian-surface);
+  --subtle-surface: var(--obsidian-elevated);
+  --input: var(--obsidian-input);
+  --border: var(--obsidian-border);
+  --border-strong: var(--obsidian-border-strong);
+  --text-primary: var(--obsidian-text-primary);
+  --text-secondary: var(--obsidian-text-secondary);
+  --text-muted: var(--obsidian-text-muted);
+  --accent: var(--obsidian-accent);
+  --accent-hover: var(--obsidian-accent-hover);
+  --accent-tint: var(--obsidian-accent-tint);
+  --msg-me-bg: var(--obsidian-msg-me);
+  --msg-me-border: var(--obsidian-msg-me-border);
+  --msg-peer-bg: var(--obsidian-msg-peer);
+  --msg-peer-border: var(--obsidian-border);
 }
 
-@layer base {
-  body {
-    @apply bg-surface text-on-surface antialiased;
-  }
+[data-theme="light"] {
+  --canvas: var(--light-canvas);
+  --rail: var(--light-rail);
+  --sidebar: var(--light-sidebar);
+  --subbar: var(--light-subbar);
+  --elevated: var(--light-elevated);
+  --surface: var(--light-subtle-surface);
+  --subtle-surface: var(--light-subtle-surface);
+  --input: var(--light-input);
+  --border: var(--light-border);
+  --border-strong: var(--light-border-strong);
+  --text-primary: var(--light-text-primary);
+  --text-secondary: var(--light-text-secondary);
+  --text-muted: var(--light-text-muted);
+  --accent: var(--light-accent);
+  --accent-hover: var(--light-accent-hover);
+  --accent-soft: var(--light-accent-soft);
+  --msg-me-bg: var(--light-msg-me);
+  --msg-me-border: transparent;
+  --msg-peer-bg: var(--light-msg-peer);
+  --msg-peer-border: var(--light-msg-peer-border);
 }
 
-@layer components {
-  .glass-layer {
-    background: rgba(15, 19, 28, 0.80);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
+body {
+  background-color: var(--canvas);
+  color: var(--text-primary);
+  font-family: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+}
 
-  [data-theme="darker"] {
-    --bg-base: #080a10;
-    --bg-panel: #0e1117;
-    --bg-card: #11141b;
-    --bg-elevated: #161a22;
-    --bg-input: #0b0d13;
-    --bg-hover: #1a1f28;
-    --border-subtle: #1e232b;
-    --border-default: #2a303a;
-    --border-strong: #3f4854;
-    --border-separator: #1a1e26;
-  }
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-jetbrains-mono), 'JetBrains Mono', ui-monospace, monospace;
+}
 
-  [data-font-size="sm"] {
-    font-size: 12px;
-  }
-  [data-font-size="md"] {
-    font-size: 14px;
-  }
-  [data-font-size="lg"] {
-    font-size: 16px;
-  }
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+}
+
+/* Micro-label utility */
+.micro-label {
+  @apply text-[11px] font-semibold uppercase tracking-[0.06em];
+}
+
+/* Segmented TTL Control */
+.segmented-control {
+  @apply inline-flex rounded-[9px] bg-[var(--subtle-surface)] border border-[var(--border)] p-[3px];
+}
+.segmented-control button {
+  @apply rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors;
+}
+.segmented-control button.active {
+  @apply bg-[var(--elevated)] text-[var(--text-primary)] font-semibold;
+}
+
+/* Neutral Outline Button */
+.btn-outline {
+  @apply bg-[var(--elevated)] border border-[var(--border)] text-[var(--text-primary)] hover:bg-white/[0.05] transition-colors;
+}
+
+/* Focus ring */
+.focus-ring:focus-visible {
+  @apply outline-none ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--elevated)];
 }

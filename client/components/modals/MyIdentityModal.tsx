@@ -1,20 +1,13 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import { X } from "lucide-react";
 import { useVaultStore } from "../../store/useVaultStore";
+import { useSettingsStore } from "../../store/useSettingsStore";
 import { encodeBytes } from "../../lib/protocol";
-import { generateIdentity } from "../../lib/crypto";
-import {
-  clearLocalVaultKey,
-  getOrCreateLocalVaultKey,
-  saveIdentityWithVaultKey,
-  wipeVaultDatabase,
-} from "../../lib/vault";
-import IconKey from "../icons/IconKey";
 import IconCopy from "../icons/IconCopy";
-
-const ALIAS_STORAGE_KEY = "cloak.identity.alias";
+import BoxQRCode from "../icons/BoxQRCode";
 
 export function MyIdentityModal({
   open,
@@ -24,222 +17,205 @@ export function MyIdentityModal({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const theme = useSettingsStore((s) => s.theme);
   const identity = useVaultStore((s) => s.identity);
+  const profile = useVaultStore((s) => s.profile);
+  const setProfile = useVaultStore((s) => s.setProfile);
   const lockVault = useVaultStore((s) => s.lockVault);
+
+  const isLight = theme === "light";
+  const modalBg = isLight ? "bg-white" : "bg-[#121824]";
+  const surfaceBg = isLight ? "bg-[#F8F9FB]" : "bg-[#0A0D14]";
+  const borderCol = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
+  const textPrimary = isLight ? "text-[#111827]" : "text-gray-100";
+  const textSecondary = isLight ? "text-[#4B5563]" : "text-gray-300";
+  const textMuted = isLight ? "text-[#6B7280]" : "text-gray-400";
+  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
+  const accentSolid = isLight
+    ? "bg-[#0F766E] text-white hover:bg-[#0D6560]"
+    : "bg-[#10B981] text-[#080C14] hover:bg-[#059669]";
+  const focusBorder = isLight ? "focus:border-[#0F766E]" : "focus:border-[#10B981]";
+  const hoverBg = isLight ? "hover:bg-slate-100" : "hover:bg-white/5";
 
   const publicKey = useMemo(() => {
     if (!identity) return "";
     return encodeBytes(identity.encryptionPublicKey);
   }, [identity]);
+  const publicID = identity
+    ? `uqz1.${[...identity.encryptionPublicKey, ...identity.signingPublicKey]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("")}`
+    : "";
 
   // QR payload rotates on a 5-minute timer so the canvas re-renders with a
   // fresh timestamp. shortcut: visible QR doesn't change, only the embedded ts.
-  const [alias, setAlias] = useState("");
-  const [savedAlias, setSavedAlias] = useState("");
+  const [name, setName] = useState("");
+  const [bio, setBio] = useState("");
   const [copied, setCopied] = useState(false);
-  const [confirmChangeKey, setConfirmChangeKey] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      const stored = localStorage.getItem(ALIAS_STORAGE_KEY);
-      setSavedAlias(stored || "");
-      setAlias(stored || "");
+      setName(profile?.name ?? "");
+      setBio(profile?.bio ?? "");
     }
-  }, [open]);
+  }, [open, profile]);
 
   const handleCopy = async () => {
     if (!publicKey) return;
     try {
-      await navigator.clipboard.writeText(publicKey);
+      await navigator.clipboard.writeText(publicID);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // ignore
+      setError(null);
+    } catch (copyError) {
+      setError(copyError instanceof Error ? copyError.message : "Could not copy the ID.");
     }
   };
 
-  const handleSaveAlias = () => {
-    const trimmed = alias.trim();
-    localStorage.setItem(ALIAS_STORAGE_KEY, trimmed);
-    setSavedAlias(trimmed);
-  };
-
-  const handleChangeKey = useCallback(async () => {
-    if (!confirmChangeKey) {
-      setConfirmChangeKey(true);
-      return;
-    }
-    setBusy(true);
+  const handleSaveProfile = async () => {
     setError(null);
     try {
-      await wipeVaultDatabase();
-      const vaultKey = await getOrCreateLocalVaultKey();
-      const newIdentity = await generateIdentity();
-      await saveIdentityWithVaultKey(newIdentity, vaultKey);
-      useVaultStore.setState({ identity: newIdentity, vaultKey });
-      localStorage.removeItem(ALIAS_STORAGE_KEY);
-      setSavedAlias("");
-      setAlias("");
-      setConfirmChangeKey(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not regenerate identity.");
-    } finally {
-      setBusy(false);
+      await setProfile({ name, bio });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Could not save your profile.");
     }
-  }, [confirmChangeKey]);
+  };
 
-  const handleSignOut = useCallback(async () => {
-    try {
-      await wipeVaultDatabase();
-    } catch {
-      // best-effort wipe; continue to lock regardless
-    }
+  const handleSignOut = () => {
     lockVault();
-    router.push("/lock");
-  }, [lockVault, router]);
+    router.replace("/lock");
+  };
 
   const deviceInfo = useMemo(() => {
     if (typeof navigator === "undefined") return "Unavailable";
     return navigator.userAgent;
-  }, [open]);
+  }, []);
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-sm bg-surface-container border border-hairline rounded-2xl p-6 shadow-panel">
-        <div className="mb-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="my-identity-title"
+        className={`w-full max-w-sm ${modalBg} border ${borderCol} rounded-2xl p-6 max-h-[90vh] overflow-y-auto custom-scrollbar`}
+      >
+        <div className={`mb-4 pb-3 border-b ${borderCol}`}>
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-on-surface">Identity</h2>
+            <h2 id="my-identity-title" className={`text-lg font-semibold ${textPrimary}`}>
+              Identity
+            </h2>
             <button
+              type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-on-surface-variant transition hover:bg-surface-high hover:text-on-surface"
+              aria-label="Close"
+              className={`rounded-lg p-1.5 ${textMuted} transition ${hoverBg} ${isLight ? "hover:text-[#111827]" : "hover:text-gray-100"}`}
             >
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
+              <X className="h-5 w-5" strokeWidth={2} />
             </button>
           </div>
-          <p className="mt-1 text-xs font-medium tracking-wider text-on-surface-variant uppercase">
-            AUDIT BOT • E2EE BOT LINK
+          <p className={`mt-1 text-[11px] font-mono tracking-wider ${textMuted} uppercase`}>
+            E2EE Identity • Local Vault
           </p>
         </div>
 
         <div className="flex flex-col gap-4">
           {/* Device info */}
           <div>
-            <p className="mb-1 text-xs font-medium text-on-surface-variant">Device</p>
-            <p className="text-xs text-on-surface break-all">{deviceInfo}</p>
+            <p className={`mb-1 text-xs font-medium ${textMuted}`}>Device</p>
+            <p className={`text-xs ${textSecondary} break-all`}>{deviceInfo}</p>
           </div>
 
           {/* Public key with copy */}
           {publicKey && (
             <div>
-              <p className="mb-1 text-xs font-medium text-on-surface-variant">PUBLIC KEY • X25519</p>
-              <div className="flex items-center gap-2 rounded-xl border border-hairline bg-surface px-3 py-2">
-                <code className="flex-1 truncate font-mono text-xs text-on-surface break-all">
-                  {publicKey}
+              <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${textMuted}`}>
+                Share ID • X25519
+              </p>
+              <div className={`flex items-center gap-2 rounded-xl border ${borderCol} ${surfaceBg} px-3 py-2`}>
+                <code className={`flex-1 truncate font-mono text-xs ${textPrimary} break-all`}>
+                  {publicID}
                 </code>
                 <button
+                  type="button"
                   onClick={handleCopy}
-                  className="rounded-lg p-1.5 text-primary transition hover:bg-surface-high"
-                  title="Copy public key"
+                  className={`rounded-lg p-1.5 ${accent} transition ${hoverBg}`}
+                  title="Copy share ID"
+                  aria-label="Copy share ID"
                 >
                   <IconCopy size={16} />
                 </button>
               </div>
+              <div className="mt-3 flex justify-center">
+                <div className={`rounded-xl border ${borderCol} ${isLight ? "bg-white" : "bg-[#080C14]"} p-3`}>
+                  <BoxQRCode payload={publicID} size={160} />
+                </div>
+              </div>
               {copied && (
-                <p className="mt-1 text-xs text-primary">Copied to clipboard.</p>
+                <p className={`mt-1 text-xs ${accent}`}>Copied to clipboard.</p>
               )}
             </div>
           )}
 
-          {/* Session fingerprint */}
+          {/* Key fingerprint */}
           {publicKey && (
             <div>
-              <p className="mb-1 text-xs font-medium text-on-surface-variant">SESSION FINGERPRINT • SHA-256</p>
-              <div className="rounded-xl border border-hairline bg-surface px-3 py-2">
-                <code className="font-mono text-xs text-on-surface break-all">
+              <p className={`mb-1 text-[11px] font-medium uppercase tracking-wide ${textMuted}`}>
+                Key Fingerprint • X25519
+              </p>
+              <div className={`rounded-xl border ${borderCol} ${surfaceBg} px-3 py-2`}>
+                <code className={`font-mono text-xs ${textPrimary} break-all`}>
                   {publicKey.slice(0, 32).match(/.{1,8}/g)?.join(" ") || publicKey.slice(0, 32)}
                 </code>
               </div>
             </div>
           )}
 
-          {/* Alias edit */}
+          {/* Profile */}
           <div>
-            <p className="mb-1 text-xs font-medium text-on-surface-variant">Alias</p>
-            <div className="flex items-center gap-2">
-              <input
-                value={alias}
-                onChange={(e) => setAlias(e.target.value)}
-                placeholder="Your display name"
-                className="flex-1 rounded-xl border border-hairline bg-surface-container px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant outline-none focus:border-primary"
-              />
-              <button
-                onClick={handleSaveAlias}
-                className="rounded-xl bg-primary px-4 py-2 text-xs font-medium text-on-primary transition hover:bg-primary/90"
-              >
-                Save
-              </button>
-            </div>
-            {savedAlias && (
-              <p className="mt-1 text-xs text-on-surface-variant">Saved as &ldquo;{savedAlias}&rdquo;</p>
-            )}
+            <label className={`mb-1 block text-xs font-medium ${textMuted}`}>Name</label>
+            <input
+              value={name}
+              maxLength={40}
+              onChange={(e) => setName(e.target.value)}
+              className={`w-full rounded-xl border ${borderCol} ${surfaceBg} px-3 py-2 text-sm ${textPrimary} outline-none ${focusBorder}`}
+            />
+            <label className={`mb-1 mt-3 block text-xs font-medium ${textMuted}`}>Bio</label>
+            <textarea
+              value={bio}
+              maxLength={160}
+              rows={3}
+              onChange={(e) => setBio(e.target.value)}
+              className={`w-full rounded-xl border ${borderCol} ${surfaceBg} px-3 py-2 text-sm ${textPrimary} outline-none ${focusBorder} resize-none`}
+            />
+            <button
+              type="button"
+              onClick={() => void handleSaveProfile()}
+              className={`mt-2 w-full rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${accentSolid}`}
+            >
+              Save profile
+            </button>
           </div>
 
-          {/* Change Key */}
+          {/* Key rotation is not available in the DEK-backed vault flow. */}
           <div className="flex flex-col gap-2">
-            {!confirmChangeKey ? (
-              <button
-                onClick={handleChangeKey}
-                disabled={busy}
-                className="rounded-xl border border-outline-variant bg-surface-container px-4 py-2.5 text-xs font-medium text-on-surface-variant transition hover:border-outline-variant hover:text-on-surface disabled:opacity-50"
-              >
-                Change Key
-              </button>
-            ) : (
-              <div className="rounded-xl border border-error/40 bg-error/10 p-3">
-                <p className="text-xs text-error">
-                  This will permanently destroy your current identity and all encrypted data. This cannot be undone.
-                </p>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    onClick={handleChangeKey}
-                    disabled={busy}
-                    className="flex-1 rounded-lg bg-error px-3 py-1.5 text-xs font-medium text-on-error transition hover:bg-error/90 disabled:opacity-50"
-                  >
-                    {busy ? "Regenerating…" : "Regenerate identity"}
-                  </button>
-                  <button
-                    onClick={() => setConfirmChangeKey(false)}
-                    disabled={busy}
-                    className="flex-1 rounded-lg border border-outline-variant bg-surface px-3 py-1.5 text-xs font-medium text-on-surface-variant transition hover:text-on-surface disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-            {error && <p className="text-xs text-error">{error}</p>}
+            <button
+              type="button"
+              disabled
+              className={`rounded-xl border ${borderCol} ${surfaceBg} px-4 py-2.5 text-xs font-medium ${textMuted} opacity-50 cursor-not-allowed`}
+            >
+              Change Key (unavailable)
+            </button>
+            {error && <p className="text-xs text-red-400">{error}</p>}
           </div>
 
           {/* Sign Out */}
           <button
+            type="button"
             onClick={handleSignOut}
-            className="rounded-xl border border-outline-variant bg-surface-container px-4 py-2.5 text-xs font-medium text-on-surface-variant transition hover:border-outline-variant hover:text-on-surface"
+            className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs font-medium text-red-400 transition hover:bg-red-500/20"
           >
             Sign Out
           </button>

@@ -1,10 +1,11 @@
 "use client";
 
-import IconTrash from "../icons/IconTrash";
-import IconKey from "../icons/IconKey";
+import { DeleteForMeIcon as IconTrash } from "../icons/outline/DeleteForMeIcon";
+import { KeyIcon as IconKey } from "../icons/outline/KeyIcon";
 import IconRefresh from "../icons/IconRefresh";
-import IconUser from "../icons/IconUser";
-import IconShield from "../icons/IconShield";
+import { ProfilePhotoIcon as IconUser } from "../icons/outline/ProfilePhotoIcon";
+import { PrivacySettingsIcon as IconShield } from "../icons/outline/PrivacySettingsIcon";
+import { useSettingsStore } from "../../store/useSettingsStore";
 
 const ACCOUNT_ACTIONS = [
   {
@@ -52,50 +53,76 @@ const ACCOUNT_ACTIONS = [
 export default function AccountSettings({
   showToast,
 }: {
-  showToast: (toast: { id: string; message: string; type?: "success" | "info" | "warning" }) => void;
+  showToast: (_toast: { id: string; message: string; type?: "success" | "info" | "warning" }) => void;
 }) {
+  const theme = useSettingsStore((s) => s.theme);
+  const isLight = theme === "light";
+
   const handleAction = (id: string) => {
-    showToast({ id: crypto.randomUUID(), message: `${id.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} ships later`, type: "info" });
+    showToast({
+      id: crypto.randomUUID(),
+      message: `${id.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} ships later`,
+      type: "info",
+    });
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       {ACCOUNT_ACTIONS.map(({ id, label, description, icon: Icon, variant, disabled }) => (
         <div
           key={id}
-          className="rounded-2xl border border-outline-variant/50 bg-surface-container/60 p-4"
+          className={`rounded-2xl border p-4 ${
+            isLight
+              ? "border-[#E5E7EB] bg-[#F8F9FB]"
+              : "border-white/[0.08] bg-[#121824]"
+          }`}
         >
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
               <div
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                   variant === "danger"
-                    ? "bg-status-danger/10 text-status-danger"
-                    : "bg-accent-subtle text-accent-emerald"
+                    ? "bg-red-500/10 text-red-400"
+                    : isLight
+                      ? "bg-[#0F766E]/10 text-[#0F766E]"
+                      : "bg-[#10B981]/10 text-[#10B981]"
                 }`}
               >
                 <Icon size={16} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p
                   className={`text-sm font-medium ${
-                    variant === "danger" ? "text-status-danger" : "text-on-surface"
+                    variant === "danger"
+                      ? "text-red-400"
+                      : isLight
+                        ? "text-[#111827]"
+                        : "text-gray-100"
                   }`}
                 >
                   {label}
                 </p>
-                <p className="mt-0.5 text-xs text-outline">{description}</p>
+                <p
+                  className={`mt-0.5 text-xs ${
+                    isLight ? "text-[#6B7280]" : "text-gray-400"
+                  }`}
+                >
+                  {description}
+                </p>
               </div>
             </div>
             <button
+              type="button"
               onClick={() => handleAction(id)}
               disabled={disabled}
               title={disabled ? "Ships later" : undefined}
-              className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+              className={`self-start shrink-0 rounded-xl border px-3 py-1.5 text-xs font-medium transition sm:self-auto ${
                 variant === "danger"
-                  ? "border-status-danger/40 bg-status-danger/10 text-status-danger hover:bg-status-danger/20"
-                  : "border-outline-variant bg-surface-container/60 text-on-surface-variant hover:border-outline-variant hover:text-on-surface"
-              } disabled:opacity-40 disabled:cursor-not-allowed`}
+                  ? "border-red-500/35 bg-red-500/10 text-red-400 hover:bg-red-500/20"
+                  : isLight
+                    ? "border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-gray-100"
+                    : "border-white/[0.08] bg-[#0A0D14] text-gray-300 hover:bg-white/[0.05] hover:text-gray-100"
+              } disabled:cursor-not-allowed disabled:opacity-40`}
             >
               {label}
             </button>

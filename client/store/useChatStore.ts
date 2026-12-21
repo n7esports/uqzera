@@ -1,676 +1,408 @@
 "use client";
 
 import { create } from "zustand";
+import { useVaultStore, registerMemoryKeyCleanup } from "./useVaultStore";
+import { useSettingsStore } from "./useSettingsStore";
+import { type ChatSummary, type MessageStatus, type InnerPayload, type MessageAttachment, type MessageReplyRef, type PendingRequest, type Channel, type DeviceSession, type ToastNotification, type Note } from "../types";
+import * as sqliteStore from "../lib/sqliteStore";
+import { getRelayUrl } from "../lib/contracts/relayClient";
 import {
-  decryptVaultPayload,
-  encryptVaultPayload,
-  initCrypto,
-  type IdentityKeys,
-} from "../lib/crypto";
-import {
-  EPHEMERAL_TIMERS,
   buildEnvelope,
-  buildTypingSignal,
   createRatchetSession,
   decodeBytes,
-  deriveAndSkipReceiveKey,
-  describeAttachment,
   encodeBytes,
-  getExpiredMessageIds,
-  isValidAttachment,
+  EPHEMERAL_TIMERS,
   openEnvelope,
-  openTypingSignal,
   rotateSessionKey,
   signEnvelope,
   verifySignedEnvelope,
-  type InnerPayload,
-  type MessageAttachment,
+  type InnerPayload as ProtocolInnerPayload,
   type RatchetSession,
   type SignedEnvelope,
-  type TypingSignal,
 } from "../lib/protocol";
-import {
-  transportManager,
-  type RelayStatus,
-} from "../lib/transport";
-import {
-  database,
-  type EncryptedChatRecord,
-  type EncryptedMessageRecord,
-} from "../lib/vault";
-import { supabase } from "../lib/supabase";
-import {
-  registerMemoryKeyCleanup,
-  useVaultStore,
-} from "./useVaultStore";
-import type { Channel, DeviceSession, ToastNotification } from "../types";
+import { transportManager } from "../lib/transport";
+import { EncryptedOutbox } from "../lib/outbox";
 
-let chatServicesStarted = false;
-
-export const PRIVATE_NOTES_CHAT_ID = "private-notes";
-export const WELCOME_CHAT_ID = "welcome-guide";
-
-export type MessageStatus = "queued" | "sent" | "delivered" | "read";
-export type ChatKind = "direct" | "system" | "notes";
-
-export interface ChatSummary {
-  id: string;
-  recipientPubKey: string;
-  peerSigningPubKey?: string;
-  alias: string;
-  unreadCount: number;
-  updatedAt: number;
-  kind: ChatKind;
-  pinned: boolean;
-  favorite?: boolean;
-  mutedUntil?: number;
-  mutedForever?: boolean;
-  disappearingMs?: number;
-  theme?: string;
-  listId?: string;
-  blocked?: boolean;
-}
-
-export interface MessageReplyRef {
-  id: string;
-  alias: string;
-  excerpt: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  chatId: string;
-  senderPubKey: string;
-  content: string;
-  type: InnerPayload["type"];
-  status: MessageStatus;
-  timestamp: number;
-  readAt?: number;
-  outgoing: boolean;
-  ephemeralTimer?: number;
-  attachment?: MessageAttachment;
-  starred?: boolean;
-  pinned?: boolean;
-  reactions?: string[];
-  replyTo?: MessageReplyRef;
-}
-
-/**
- * A message from a sender who is not yet a contact. Parked (never ingested,
- * no ratchet session written) until the user explicitly accepts, so a hostile
- * peer cannot populate the sidebar or force unbounded IndexedDB growth.
- */
-export interface PendingRequest {
-  senderEncryptionPubKey: string;
-  senderPubKey: string;
-  packet: SignedEnvelope;
-  receivedAt: number;
-}
+// Re-export types for use by other components
+export type { ChatSummary, MessageStatus, MessageReplyRef, PendingRequest, InnerPayload, MessageAttachment };
 
 export interface ChatState {
   activeChatId: string | null;
   chats: ChatSummary[];
-  messagesMap: Record<string, ChatMessage[]>;
+  messagesMap: Record<string, any[]>;
   pendingRequests: PendingRequest[];
   isRelayConnected: boolean;
-  relayStatus: RelayStatus;
+  relayStatus: "disconnected" | "connecting" | "connected" | "error";
   transportError: string | null;
   typingByChat: Record<string, boolean>;
   peerTypingByChat: Record<string, boolean>;
-  peerTypingAtByChat: Record<string, number>;
-  typingSentAt: Record<string, number>;
   isLoading: boolean;
   error: string | null;
-  // Phase 2: New state slices
+  // Extended Slices
   channels: Channel[];
   devices: DeviceSession[];
-  ephemeralTtl: number | null;
+  ephemeralTtl: number;
   toasts: ToastNotification[];
   globalSearch: string;
-  // Modal state
   vaultModalOpen: boolean;
+  securityModalOpen: boolean;
+
+  setGlobalSearch: (query: string) => void;
+  setVaultModalOpen: (open: boolean) => void;
+  setSecurityModalOpen: (open: boolean) => void;
+  addToast: (toast: ToastNotification) => void;
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+  guideActive: boolean;
+  setGuideActive: (active: boolean) => void;
+  notesTab: "drafts" | "saved";
+  setNotesTab: (tab: "drafts" | "saved") => void;
+
+  // Modal state
   sidebarOpen: boolean;
   replyTo: MessageReplyRef | null;
   setSidebarOpen: (open: boolean) => void;
-  setEphemeralTtl: (ttl: number | null) => void;
-  setGlobalSearch: (search: string) => void;
-  setVaultModalOpen: (open: boolean) => void;
   setReplyTo: (reply: MessageReplyRef | null) => void;
-  // Phase 2: New actions
+
+  // Actions
+  setEphemeralTtl: (ttl: number) => void;
   addChannel: (channel: Channel) => void;
   removeDevice: (deviceId: string) => void;
   panicShred: () => void;
   showToast: (toast: ToastNotification) => void;
   dismissToast: (toastId: string) => void;
-  // Existing actions
   acceptPendingRequest: (senderKey: string, nickname?: string) => Promise<void>;
   dismissPendingRequest: (senderKey: string) => void;
-  setRelayStatus: (status: RelayStatus) => void;
+  setRelayStatus: (status: "disconnected" | "connecting" | "connected" | "error") => void;
   setActiveChat: (chatId: string | null) => void;
-  addContact: (alias: string, recipientPubKey: string) => Promise<ChatSummary>;
-  sendMessage: (
-    content: string,
-    type?: InnerPayload["type"],
-    ephemeralTimer?: number,
-    attachment?: MessageAttachment,
-    replyTo?: MessageReplyRef,
-  ) => Promise<ChatMessage>;
-  receiveMessage: (packet: SignedEnvelope) => Promise<void>;
-  receiveTyping: (signal: TypingSignal) => Promise<void>;
   broadcastTyping: (chatId: string, isTyping: boolean) => void;
-  markAsRead: (chatId: string) => Promise<void>;
   setTyping: (chatId: string, isTyping: boolean) => void;
+  addContact: (alias: string, recipientPubKey: string, peerSigningPubKey?: string) => Promise<ChatSummary>;
+  sendMessage: (chatId: string, message: { content: string; attachment?: MessageAttachment }) => Promise<void>;
   loadChats: () => Promise<void>;
+  deleteChat: (chatId: string) => Promise<void>;
+  markAsRead: (chatId: string) => Promise<void>;
   ensurePrivateNotes: () => Promise<ChatSummary>;
   updateChat: (chatId: string, patch: Partial<ChatSummary>) => Promise<ChatSummary | null>;
   clearChatMessages: (chatId: string) => Promise<void>;
-  deleteMessages: (messageIds: string[]) => Promise<void>;
-  updateMessage: (
-    messageId: string,
-    patch: Partial<Pick<ChatMessage, "starred" | "pinned" | "reactions">>,
-  ) => Promise<void>;
-  deleteChat: (chatId: string) => Promise<void>;
-  updateDeliveryStatus: (
-    messageId: string,
-    status: Exclude<MessageStatus, "queued">,
-    signerEncryptionPubKey?: string,
-  ) => Promise<void>;
+
+  // Notes actions
+  notes: Note[];
+  activeNoteId: string | null;
+  setActiveNoteId: (id: string | null) => void;
+  createNote: (title: string, body: string, isDraft?: boolean) => Promise<void>;
+  updateNote: (id: string, updates: Partial<Omit<Note, 'id'>>) => Promise<void>;
+  deleteNote: (id: string) => Promise<void>;
 }
 
-interface StoredMessage {
-  senderPubKey: string;
-  content: string;
-  type: InnerPayload["type"];
-  status: MessageStatus;
-  outgoing: boolean;
-  ephemeralTimer?: number;
-  attachment?: MessageAttachment;
-  starred?: boolean;
-  pinned?: boolean;
-  reactions?: string[];
-  replyTo?: MessageReplyRef;
+const NOTE_UNLOCK_MESSAGE = "Unlock the vault to open private notes.";
+const VAULT_LOCKED_MESSAGE = "Unlock the vault to access encrypted chats.";
+const DEFAULT_SETTINGS_RELAY = "wss://relay.uqzera.net";
+
+let chatServicesStarted = false;
+let transportStartedForKey: string | null = null;
+let activeOutbox: EncryptedOutbox | null = null;
+
+function generateId(prefix?: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    const id = crypto.randomUUID();
+    return prefix ? `${prefix}-${id}` : id;
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return prefix ? `${prefix}-${hex}` : hex;
 }
 
-const messageStatusRank: Record<MessageStatus, number> = {
-  queued: 0,
-  sent: 1,
-  delivered: 2,
-  read: 3,
-};
-const ephemeralExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const TYPING_THROTTLE_MS = 2_500;
-const TYPING_EXPIRY_MS = 6_000;
+function generateMessageId(): string {
+  return generateId();
+}
 
-// Per-chat async mutex: serialize ratchet operations so concurrent sends/
-// receives on the same chat cannot read the same chain key and overwrite
-// each other's counters.
-const chatLocks = new Map<string, Promise<unknown>>();
-
-async function withChatLock<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
-  const previous = chatLocks.get(chatId) ?? Promise.resolve();
-  const next = previous.then(fn, () => fn());
-  chatLocks.set(chatId, next);
+function tryDecode32ByteKey(encoded: string): Uint8Array | null {
+  if (!encoded) return null;
   try {
-    return (await next) as Promise<T>;
-  } finally {
-    if (chatLocks.get(chatId) === next) {
-      chatLocks.delete(chatId);
-    }
-  }
-}
-
-// M5: client-side message deduplication. The relay dedups by id, but two
-// deliveries of the same packet can still arrive before the first one has been
-// persisted to IndexedDB, and the relay is not the only path messages travel.
-// A bounded in-memory set of already-ingested message ids makes duplicate
-// ingestion idempotent even under that race.
-const MAX_RECENTLY_SEEN_MESSAGE_IDS = 5_000;
-const recentlySeenMessageIds = new Set<string>();
-
-function markMessageSeen(id: string): boolean {
-  if (recentlySeenMessageIds.has(id)) return false;
-  recentlySeenMessageIds.add(id);
-  if (recentlySeenMessageIds.size > MAX_RECENTLY_SEEN_MESSAGE_IDS) {
-    const oldest = recentlySeenMessageIds.values().next().value;
-    if (oldest !== undefined) recentlySeenMessageIds.delete(oldest);
-  }
-  return true;
-}
-
-/**
- * Fires a system notification for a new message when the app is backgrounded.
- * Notification bodies never contain message plaintext — only the sender alias
- * and a generic line — so no ciphertext-free metadata leaks to the OS tray.
- */
-function notifyIncoming(chat: { alias: string; mutedUntil?: number; mutedForever?: boolean }): void {
-  if (chat.mutedForever) return;
-  if (chat.mutedUntil !== undefined && chat.mutedUntil > Date.now()) return;
-  void import("../src/lib/notifications.js")
-    .then(({ triggerIncomingMessageNotification }) =>
-      triggerIncomingMessageNotification({
-        sender: chat.alias,
-        includeContent: false,
-      } as { sender?: string; includeContent?: boolean }),
-    )
-    .catch(() => {
-      // Notifications are best-effort; a failure must never break delivery.
-    });
-}
-
-function getVaultMaterial(): {
-  identity: IdentityKeys;
-  vaultKey: Uint8Array;
-} {
-  const { identity, vaultKey, isUnlocked } = useVaultStore.getState();
-  if (!isUnlocked || !identity || !vaultKey) {
-    throw new Error("Unlock the vault before using chats.");
-  }
-  return { identity, vaultKey };
-}
-
-function toPlaintext(value: object): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
-}
-
-function isChatSummary(value: unknown): value is ChatSummary {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "id" in value &&
-    typeof value.id === "string" &&
-    "recipientPubKey" in value &&
-    typeof value.recipientPubKey === "string" &&
-    (!("peerSigningPubKey" in value) ||
-      value.peerSigningPubKey === undefined ||
-      typeof value.peerSigningPubKey === "string") &&
-    "alias" in value &&
-    typeof value.alias === "string" &&
-    "unreadCount" in value &&
-    typeof value.unreadCount === "number" &&
-    "updatedAt" in value &&
-    typeof value.updatedAt === "number" &&
-    "kind" in value &&
-    (value.kind === "direct" ||
-      value.kind === "system" ||
-      value.kind === "notes") &&
-    "pinned" in value &&
-    typeof value.pinned === "boolean" &&
-    (!("favorite" in value) ||
-      value.favorite === undefined ||
-      typeof value.favorite === "boolean") &&
-    (!("blocked" in value) ||
-      value.blocked === undefined ||
-      typeof value.blocked === "boolean") &&
-    (!("mutedUntil" in value) ||
-      value.mutedUntil === undefined ||
-      typeof value.mutedUntil === "number") &&
-    (!("mutedForever" in value) ||
-      value.mutedForever === undefined ||
-      typeof value.mutedForever === "boolean") &&
-    (!("disappearingMs" in value) ||
-      value.disappearingMs === undefined ||
-      typeof value.disappearingMs === "number") &&
-    (!("theme" in value) ||
-      value.theme === undefined ||
-      typeof value.theme === "string") &&
-    (!("listId" in value) ||
-      value.listId === undefined ||
-      typeof value.listId === "string")
-  );
-}
-
-function isStoredMessage(value: unknown): value is StoredMessage {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "senderPubKey" in value &&
-    typeof value.senderPubKey === "string" &&
-    "content" in value &&
-    typeof value.content === "string" &&
-    "type" in value &&
-    (value.type === "text" ||
-      value.type === "image" ||
-      value.type === "file" ||
-      value.type === "system") &&
-    "status" in value &&
-    (value.status === "queued" ||
-      value.status === "sent" ||
-      value.status === "delivered" ||
-      value.status === "read") &&
-    "outgoing" in value &&
-    typeof value.outgoing === "boolean" &&
-    (!("attachment" in value) ||
-      value.attachment === undefined ||
-      isValidAttachment(value.attachment)) &&
-    (!("starred" in value) ||
-      value.starred === undefined ||
-      typeof value.starred === "boolean") &&
-    (!("pinned" in value) ||
-      value.pinned === undefined ||
-      typeof value.pinned === "boolean") &&
-    (!("reactions" in value) ||
-      value.reactions === undefined ||
-      (Array.isArray(value.reactions) &&
-        value.reactions.every((entry) => typeof entry === "string"))) &&
-    (!("replyTo" in value) ||
-      value.replyTo === undefined ||
-      (typeof value.replyTo === "object" &&
-        value.replyTo !== null &&
-        "id" in value.replyTo &&
-        typeof value.replyTo.id === "string" &&
-        "alias" in value.replyTo &&
-        typeof value.replyTo.alias === "string" &&
-        "excerpt" in value.replyTo &&
-        typeof value.replyTo.excerpt === "string")) &&
-    (!("ephemeralTimer" in value) ||
-      value.ephemeralTimer === undefined ||
-      (typeof value.ephemeralTimer === "number" &&
-        EPHEMERAL_TIMERS.some((timer) => timer === value.ephemeralTimer)))
-  );
-}
-
-async function saveEncryptedChat(
-  chat: ChatSummary,
-  vaultKey: Uint8Array,
-): Promise<void> {
-  const plaintext = toPlaintext(chat);
-  try {
-    const encrypted = await encryptVaultPayload(plaintext, vaultKey);
-    await database.chats.put({
-      id: chat.id,
-      ciphertext: encrypted.ciphertext,
-      nonce: encrypted.nonce,
-      updatedAt: chat.updatedAt,
-    });
-  } finally {
-    plaintext.fill(0);
-  }
-}
-
-async function saveEncryptedMessage(
-  message: ChatMessage,
-  vaultKey: Uint8Array,
-): Promise<void> {
-  const stored: StoredMessage = {
-    senderPubKey: message.senderPubKey,
-    content: message.content,
-    type: message.type,
-    status: message.status,
-    outgoing: message.outgoing,
-    ...(message.ephemeralTimer === undefined
-      ? {}
-      : { ephemeralTimer: message.ephemeralTimer }),
-    ...(message.attachment === undefined
-      ? {}
-      : { attachment: message.attachment }),
-    ...(message.starred === undefined ? {} : { starred: message.starred }),
-    ...(message.pinned === undefined ? {} : { pinned: message.pinned }),
-    ...(message.reactions === undefined ? {} : { reactions: message.reactions }),
-    ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
-  };
-  const plaintext = toPlaintext(stored);
-  try {
-    const encrypted = await encryptVaultPayload(plaintext, vaultKey);
-    await database.messages.put({
-      id: message.id,
-      chatId: message.chatId,
-      ciphertext: encrypted.ciphertext,
-      nonce: encrypted.nonce,
-      createdAt: message.timestamp,
-    });
-  } finally {
-    plaintext.fill(0);
-  }
-}
-
-async function decryptRecord<T>(
-  ciphertext: Uint8Array,
-  nonce: Uint8Array,
-  vaultKey: Uint8Array,
-  validate: (value: unknown) => value is T,
-): Promise<T> {
-  const plaintext = await decryptVaultPayload(ciphertext, nonce, vaultKey);
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(plaintext));
-    if (!validate(parsed)) throw new Error("Encrypted vault record is invalid.");
-    return parsed;
-  } finally {
-    plaintext.fill(0);
-  }
-}
-
-function sortChats(chats: ChatSummary[]): ChatSummary[] {
-  return [...chats].sort(
-    (left, right) =>
-      Number(right.pinned) - Number(left.pinned) ||
-      right.updatedAt - left.updatedAt,
-  );
-}
-
-function replaceChat(
-  chats: ChatSummary[],
-  updatedChat: ChatSummary,
-): ChatSummary[] {
-  return sortChats([
-    ...chats.filter((chat) => chat.id !== updatedChat.id),
-    updatedChat,
-  ]);
-}
-
-function sessionFromRecord(value: unknown): RatchetSession | null {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("remotePubKey" in value) ||
-    typeof value.remotePubKey !== "string" ||
-    !("sendChainKey" in value) ||
-    !Array.isArray(value.sendChainKey) ||
-    !("receiveChainKey" in value) ||
-    !Array.isArray(value.receiveChainKey) ||
-    !("sendCounter" in value) ||
-    typeof value.sendCounter !== "number" ||
-    !("receiveCounter" in value) ||
-    typeof value.receiveCounter !== "number"
-  ) {
+    const bytes = decodeBytes(encoded);
+    return bytes.length === 32 ? bytes : null;
+  } catch {
     return null;
   }
-  const sendChainKey = value.sendChainKey;
-  const receiveChainKey = value.receiveChainKey;
-  if (
-    sendChainKey.length !== 32 ||
-    receiveChainKey.length !== 32 ||
-    sendChainKey.some(
-      (byte) =>
-        typeof byte !== "number" ||
-        !Number.isInteger(byte) ||
-        byte < 0 ||
-        byte > 255,
-    ) ||
-    receiveChainKey.some(
-      (byte) =>
-        typeof byte !== "number" ||
-        !Number.isInteger(byte) ||
-        byte < 0 ||
-        byte > 255,
-    )
-  ) {
-    return null;
-  }
-  return {
-    remotePubKey: value.remotePubKey,
-    sendChainKey: Uint8Array.from(sendChainKey),
-    receiveChainKey: Uint8Array.from(receiveChainKey),
-    sendCounter: value.sendCounter,
-    receiveCounter: value.receiveCounter,
-    skippedKeys: parseSkippedKeys(
-      "skippedKeys" in value ? value.skippedKeys : undefined,
-    ),
-  };
 }
 
-function parseSkippedKeys(value: unknown): Map<number, Uint8Array> | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const map = new Map<number, Uint8Array>();
-  for (const entry of value) {
-    if (
-      !Array.isArray(entry) ||
-      entry.length !== 2 ||
-      typeof entry[0] !== "number" ||
-      !Array.isArray(entry[1]) ||
-      entry[1].length !== 32
-    ) {
-      return undefined;
-    }
-    map.set(entry[0], Uint8Array.from(entry[1] as number[]));
+function resolveRelayUrl(): string | undefined {
+  const settingsUrl = getRelayUrl(useSettingsStore.getState().relayUrl);
+  const envUrl = getRelayUrl(process.env.NEXT_PUBLIC_RELAY_URL);
+  if (settingsUrl && settingsUrl !== DEFAULT_SETTINGS_RELAY) {
+    return settingsUrl;
   }
-  return map;
+  return envUrl ?? settingsUrl;
 }
 
-async function getRatchetSession(
-  chatId: string,
-  localIdentity: IdentityKeys,
-  remotePubKey: Uint8Array,
-  vaultKey: Uint8Array,
-): Promise<RatchetSession> {
-  const id = `contact:${chatId}`;
-  const saved = await database.sessions.get(id);
-  if (saved) {
-    const parsed = await decryptRecord<unknown>(
-      saved.ciphertext,
-      saved.nonce,
-      vaultKey,
-      (value): value is unknown => true,
-    );
-    const session = sessionFromRecord(parsed);
-    if (
-      !session ||
-      session.remotePubKey !== encodeBytes(remotePubKey)
-    ) {
-      throw new Error("Stored contact ratchet is invalid; remove and re-add the contact.");
-    }
-    return session;
-  }
-  return createRatchetSession(
-    localIdentity.encryptionPublicKey,
-    localIdentity.encryptionPrivateKey,
-    remotePubKey,
-  );
-}
-
-async function saveRatchetSession(
-  chatId: string,
-  session: RatchetSession,
-  vaultKey: Uint8Array,
-): Promise<void> {
-  const plaintext = toPlaintext({
-    remotePubKey: session.remotePubKey,
-    sendChainKey: Array.from(session.sendChainKey),
-    receiveChainKey: Array.from(session.receiveChainKey),
-    sendCounter: session.sendCounter,
-    receiveCounter: session.receiveCounter,
-    skippedKeys: session.skippedKeys
-      ? [...session.skippedKeys.entries()].map(([counter, key]) => [
-          counter,
-          Array.from(key),
-        ])
-      : [],
+function stopTransport(): void {
+  transportStartedForKey = null;
+  activeOutbox?.stop();
+  activeOutbox = null;
+  transportManager.stop();
+  useChatStore.setState({
+    isRelayConnected: false,
+    relayStatus: "disconnected",
+    transportError: null,
   });
-  try {
-    const encrypted = await encryptVaultPayload(plaintext, vaultKey);
-    await database.sessions.put({
-      id: `contact:${chatId}`,
-      ciphertext: encrypted.ciphertext,
-      nonce: encrypted.nonce,
-      updatedAt: Date.now(),
-    });
-  } finally {
-    plaintext.fill(0);
-  }
 }
 
-async function loadMessages(
-  chatId: string,
-  records: EncryptedMessageRecord[],
-  vaultKey: Uint8Array,
-): Promise<ChatMessage[]> {
-  const messages: ChatMessage[] = [];
-  for (const record of records) {
-    if (record.chatId !== chatId) continue;
-    const payload = await decryptRecord<StoredMessage>(
-      record.ciphertext,
-      record.nonce,
-      vaultKey,
-      isStoredMessage,
-    );
-    messages.push({
-      id: record.id,
-      chatId,
-      senderPubKey: payload.senderPubKey,
-      content: payload.content,
-      type: payload.type,
-      status: payload.status,
-      timestamp: record.createdAt,
-      outgoing: payload.outgoing,
-      ...(payload.ephemeralTimer === undefined
-        ? {}
-        : { ephemeralTimer: payload.ephemeralTimer }),
-      ...(payload.attachment === undefined
-        ? {}
-        : { attachment: payload.attachment }),
-      ...(payload.starred === undefined ? {} : { starred: payload.starred }),
-      ...(payload.pinned === undefined ? {} : { pinned: payload.pinned }),
-      ...(payload.reactions === undefined ? {} : { reactions: payload.reactions }),
-      ...(payload.replyTo === undefined ? {} : { replyTo: payload.replyTo }),
-    });
-  }
-  return messages.sort((left, right) => left.timestamp - right.timestamp);
+function isVaultOpen(): boolean {
+  const { isUnlocked, vaultKey, identity } = useVaultStore.getState();
+  return Boolean(isUnlocked && vaultKey && identity);
 }
 
-async function expireMessage(messageId: string): Promise<void> {
+function clearSensitiveMemoryState(): void {
+  stopTransport();
+  useChatStore.setState({
+    chats: [],
+    messagesMap: {},
+    pendingRequests: [],
+    notes: [],
+    activeChatId: null,
+    activeNoteId: null,
+    typingByChat: {},
+    peerTypingByChat: {},
+    replyTo: null,
+    toasts: [],
+  });
+}
+
+async function storeDecryptedIncomingMessage(
+  chat: ChatSummary,
+  packet: SignedEnvelope,
+  payload: ProtocolInnerPayload,
+): Promise<void> {
+  if (!isVaultOpen()) {
+    return;
+  }
+  const messageTimestamp = Number.isSafeInteger(packet.envelope.timestamp)
+    ? packet.envelope.timestamp
+    : Date.now();
+  const newMessage = {
+    id: packet.id,
+    chatId: chat.id,
+    senderPubKey: packet.senderPubKey,
+    content: payload.content,
+    type: payload.type === "system" ? "system" : payload.attachment ? "attachment" : "text",
+    status: "delivered" as const,
+    timestamp: messageTimestamp,
+    outgoing: false,
+    ...(payload.ephemeralTimer !== undefined ? { ephemeralTimer: payload.ephemeralTimer } : {}),
+  };
+
+  await sqliteStore.saveMessage(newMessage as any);
+  if (!isVaultOpen()) {
+    return;
+  }
+
+  const isActive = useChatStore.getState().activeChatId === chat.id;
+  const updatedChat: ChatSummary = {
+    ...chat,
+    peerSigningPubKey: chat.peerSigningPubKey || packet.senderPubKey,
+    updatedAt: Math.max(chat.updatedAt, messageTimestamp),
+    unreadCount: isActive ? 0 : chat.unreadCount + 1,
+  };
+  await sqliteStore.saveChat(updatedChat);
+  if (!isVaultOpen()) {
+    return;
+  }
+
+  useChatStore.setState((state) => {
+    const existing = state.messagesMap[chat.id] || [];
+    if (existing.some((m) => m.id === packet.id)) {
+      return state;
+    }
+    return {
+      chats: state.chats.map((c) => (c.id === chat.id ? updatedChat : c)),
+      messagesMap: {
+        ...state.messagesMap,
+        [chat.id]: [...existing, newMessage],
+      },
+    };
+  });
+}
+
+async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
+  if (!(await verifySignedEnvelope(packet))) {
+    return;
+  }
+  const { isUnlocked, vaultKey, identity } = useVaultStore.getState();
+  if (!isUnlocked || !vaultKey || !identity) {
+    return;
+  }
+
+  let payload: ProtocolInnerPayload;
   try {
-    await database.messages.delete(messageId);
-    await database.notes.delete(messageId);
-    await database.outbox.delete(messageId);
-    ephemeralExpiryTimers.delete(messageId);
-    // Reconcile in-memory state across EVERY chat, not just the one that
-    // happened to be found first: a message whose owning chat is not loaded
-    // must not linger in messagesMap and render as a ghost.
-    useChatStore.setState((state) => {
-      const messagesMap: Record<string, ChatMessage[]> = {};
-      let changed = false;
-      for (const [chatId, list] of Object.entries(state.messagesMap)) {
-        const filtered = list.filter((message) => message.id !== messageId);
-        if (filtered.length !== list.length) changed = true;
-        messagesMap[chatId] = filtered;
+    payload = await openEnvelope(packet.envelope, identity);
+  } catch {
+    return;
+  }
+  if (!isVaultOpen()) {
+    return;
+  }
+
+  await initVaultSqlite();
+  if (!isVaultOpen()) {
+    return;
+  }
+
+  const state = useChatStore.getState();
+  const byEnc = state.chats.find(
+    (c) => c.recipientPubKey === packet.senderEncryptionPubKey,
+  );
+  const bySign = state.chats.find(
+    (c) => Boolean(c.peerSigningPubKey) && c.peerSigningPubKey === packet.senderPubKey,
+  );
+
+  // Enforce strict identity key pinning: reject spoofed encryption/signing key mismatches.
+  if (
+    byEnc &&
+    byEnc.peerSigningPubKey &&
+    byEnc.peerSigningPubKey !== packet.senderPubKey
+  ) {
+    return;
+  }
+  if (bySign && bySign.recipientPubKey !== packet.senderEncryptionPubKey) {
+    return;
+  }
+  if (byEnc && bySign && byEnc.id !== bySign.id) {
+    return;
+  }
+
+  const matchedChat = byEnc ?? bySign;
+
+  if (!matchedChat) {
+    useChatStore.setState((prev) => {
+      if (
+        prev.pendingRequests.some(
+          (r) =>
+            r.senderPubKey === packet.senderPubKey ||
+            r.senderEncryptionPubKey === packet.senderEncryptionPubKey,
+        )
+      ) {
+        return prev;
       }
-      if (!changed) return state;
-      return { messagesMap };
+      return {
+        pendingRequests: [
+          ...prev.pendingRequests,
+          {
+            senderEncryptionPubKey: packet.senderEncryptionPubKey,
+            senderPubKey: packet.senderPubKey,
+            packet,
+            receivedAt: packet.envelope.timestamp || Date.now(),
+          },
+        ],
+      };
     });
-  } catch (error) {
-    useChatStore.setState((state) => {
-      const newError =
-        error instanceof Error
-          ? `Could not expire message: ${error.message}`
-          : "Could not expire message.";
-      if (state.transportError === newError) return state;
-      return { transportError: newError };
-    });
+    return;
+  }
+
+  await storeDecryptedIncomingMessage(matchedChat, packet, payload);
+}
+
+function startTransportIfReady(): void {
+  const { isUnlocked, vaultKey, identity } = useVaultStore.getState();
+  if (!isUnlocked || !vaultKey || !identity) {
+    stopTransport();
+    return;
+  }
+
+  const relayUrl = resolveRelayUrl();
+  if (!relayUrl) {
+    stopTransport();
+    return;
+  }
+
+  const ownSigningPubKey = encodeBytes(identity.signingPublicKey);
+  const startKey = `${ownSigningPubKey}|${relayUrl}`;
+  if (transportStartedForKey === startKey) return;
+  transportStartedForKey = startKey;
+
+  useChatStore.setState({ relayStatus: "connecting", transportError: null });
+
+  activeOutbox?.stop();
+  activeOutbox = new EncryptedOutbox(
+    vaultKey,
+    (packet) => transportManager.sendEnvelope(packet),
+    {
+      onPublished: (messageId) => {
+        useChatStore.setState((state) => {
+          const nextMap: Record<string, any[]> = {};
+          let changed = false;
+          for (const [cid, list] of Object.entries(state.messagesMap)) {
+            nextMap[cid] = list.map((m) => {
+              if (m.id === messageId && m.status === "queued") {
+                changed = true;
+                return { ...m, status: "relayAccepted" as const };
+              }
+              return m;
+            });
+          }
+          return changed ? { messagesMap: nextMap } : state;
+        });
+      },
+    },
+  );
+  void activeOutbox.start().catch(() => {});
+
+  transportManager.start(
+    vaultKey,
+    ownSigningPubKey,
+    {
+      onMessage: (packet) => handleIncomingEnvelope(packet),
+      onConnectionChange: (status) => {
+        useChatStore.setState((state) => ({
+          relayStatus: status,
+          isRelayConnected: status === "connected",
+          transportError: status === "connected" ? null : state.transportError,
+        }));
+      },
+      onError: (error) => {
+        useChatStore.setState({
+          relayStatus: "error",
+          isRelayConnected: false,
+          transportError: error.message,
+        });
+      },
+    },
+    identity.signingPrivateKey,
+    relayUrl,
+  );
+}
+
+async function initVaultSqlite(): Promise<void> {
+  const { isUnlocked, vaultKey } = useVaultStore.getState();
+  if (!isUnlocked || !vaultKey) {
+    throw new Error(VAULT_LOCKED_MESSAGE);
+  }
+  const passphrase = await sqliteStore.deriveSqlitePassphrase(vaultKey);
+  await sqliteStore.initSqliteStore(passphrase);
+}
+
+async function ensureNotesDb(set: (partial: Partial<ChatState>) => void): Promise<boolean> {
+  try {
+    await initVaultSqlite();
+    set({ error: null });
+    return true;
+  } catch {
+    set({ error: NOTE_UNLOCK_MESSAGE });
+    return false;
   }
 }
 
-function scheduleMessageExpiry(message: ChatMessage): void {
-  if (message.ephemeralTimer === undefined) return;
-  const previous = ephemeralExpiryTimers.get(message.id);
-  if (previous) clearTimeout(previous);
-  const remaining = Math.max(
-    0,
-    message.timestamp + message.ephemeralTimer - Date.now(),
-  );
-  ephemeralExpiryTimers.set(
-    message.id,
-    setTimeout(() => void expireMessage(message.id), remaining),
-  );
-}
+export const startChatServices = async () => {
+  chatServicesStarted = true;
+  await useChatStore.getState().loadChats();
+  startTransportIfReady();
+};
+
+export const stopChatServices = () => {
+  chatServicesStarted = false;
+  stopTransport();
+};
 
 export const useChatStore = create<ChatState>((set, get) => ({
   activeChatId: null,
@@ -682,917 +414,546 @@ export const useChatStore = create<ChatState>((set, get) => ({
   transportError: null,
   typingByChat: {},
   peerTypingByChat: {},
-  peerTypingAtByChat: {},
-  typingSentAt: {},
   isLoading: false,
   error: null,
-  // Phase 2: New state slices
+  ephemeralTtl: 0,
+  searchQuery: "",
+  guideActive: false,
+  notesTab: "drafts",
+  activeNoteId: null,
+  notes: [],
+
   channels: [],
   devices: [],
-  ephemeralTtl: null,
   toasts: [],
   globalSearch: "",
-  // Modal state
   vaultModalOpen: false,
+  securityModalOpen: false,
+
+  setGlobalSearch: (globalSearch) => set({ globalSearch }),
+  setVaultModalOpen: (vaultModalOpen) => set({ vaultModalOpen }),
+  setSecurityModalOpen: (securityModalOpen) => set({ securityModalOpen }),
+  addToast: (toast) => set((state) => ({ toasts: [...state.toasts, toast] })),
+
   sidebarOpen: false,
   replyTo: null,
+  setSearchQuery: (query) => set({ searchQuery: query }),
+  setGuideActive: (active) => set({ guideActive: active }),
+  setNotesTab: (tab) => set({ notesTab: tab }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
-  setEphemeralTtl: (ttl) => set({ ephemeralTtl: ttl }),
-  setGlobalSearch: (search) => set({ globalSearch: search }),
-  setVaultModalOpen: (open) => set({ vaultModalOpen: open }),
   setReplyTo: (reply) => set({ replyTo: reply }),
 
-  // Phase 2: New actions
-  addChannel: (channel) =>
-    set((state) => ({
-      channels: [...state.channels.filter((c) => c.id !== channel.id), channel],
-    })),
-
-  removeDevice: (deviceId) =>
-    set((state) => ({
-      devices: state.devices.filter((d) => d.id !== deviceId),
-    })),
-
-  panicShred: () => {
-    // Clear all sensitive in-memory state
+  addChannel: (channel) => set((state) => ({ channels: [...state.channels, channel] })),
+  setEphemeralTtl: (ttl) => set({ ephemeralTtl: ttl }),
+  removeDevice: (deviceId) => set((state) => ({ devices: state.devices.filter(d => d.id !== deviceId) })),
+  panicShred: async () => {
+    // Security: Stop transport & wipe all data
+    stopTransport();
+    await sqliteStore.clearStore();
     set({
-      activeChatId: null,
       chats: [],
       messagesMap: {},
       pendingRequests: [],
       channels: [],
       devices: [],
-      ephemeralTtl: null,
-      toasts: [],
-      globalSearch: "",
-      vaultModalOpen: false,
-      sidebarOpen: false,
-      replyTo: null,
+      notes: [],
+      activeNoteId: null,
+      activeChatId: null,
       typingByChat: {},
       peerTypingByChat: {},
-      peerTypingAtByChat: {},
-      typingSentAt: {},
+      toasts: [],
+      isRelayConnected: false,
+      relayStatus: "disconnected",
       transportError: null,
     });
-    // Also clear persistent storage
-    void (async () => {
-      try {
-        await database.chats.clear();
-        await database.messages.clear();
-        await database.sessions.clear();
-        await database.notes.clear();
-        await database.outbox.clear();
-      } catch {
-        // Best-effort cleanup
-      }
-    })();
   },
-
-  showToast: (toast) =>
+  showToast: (toast) => {
     set((state) => ({
       toasts: [...state.toasts.filter((t) => t.id !== toast.id), toast],
-    })),
-
-  dismissToast: (toastId) =>
+    }));
+  },
+  dismissToast: (toastId) => {
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== toastId),
-    })),
-
+    }));
+  },
   acceptPendingRequest: async (senderKey, nickname) => {
+    set({ error: null });
     const request = get().pendingRequests.find(
-      (entry) => entry.senderEncryptionPubKey === senderKey,
+      (r) => r.senderPubKey === senderKey || r.senderEncryptionPubKey === senderKey,
     );
-    if (!request) return;
-    set((state) => ({
-      pendingRequests: state.pendingRequests.filter(
-        (entry) => entry.senderEncryptionPubKey !== senderKey,
-      ),
-    }));
-    // Create the contact and ingest the parked message now that the user
-    // has accepted it.
-    await get().addContact(nickname || "Unnamed Contact", senderKey);
-    await get().receiveMessage(request.packet);
-  },
+    const alias =
+      nickname?.trim() || `Contact ${senderKey.slice(0, 8)}`;
+    const recipientPubKey = request?.senderEncryptionPubKey ?? senderKey;
 
-  dismissPendingRequest: (senderKey) => {
-    set((state) => ({
-      pendingRequests: state.pendingRequests.filter(
-        (entry) => entry.senderEncryptionPubKey !== senderKey,
-      ),
-    }));
-  },
-
-  setRelayStatus: (relayStatus) => {
-    const current = get();
-    if (current.relayStatus === relayStatus && current.isRelayConnected === (relayStatus === "connected")) return;
-    set({
-      relayStatus,
-      isRelayConnected: relayStatus === "connected",
-      ...(relayStatus === "connected" ? { transportError: null } : {}),
-    });
-  },
-
-  setActiveChat: (chatId) => {
-    if (get().activeChatId === chatId) return;
-    set({ activeChatId: chatId });
-    if (chatId && useVaultStore.getState().isUnlocked) {
-      void get()
-        .markAsRead(chatId)
-        .catch((error: unknown) =>
-          set({
-            transportError:
-              error instanceof Error ? error.message : "Could not mark messages as read.",
-          }),
-        );
-    }
-  },
-
-  addContact: async (alias, recipientPubKey) => {
-    const { identity, vaultKey } = getVaultMaterial();
-    const sodium = await initCrypto();
-    const normalizedKey = recipientPubKey.trim().replace(/^cloak:/i, "");
-    const publicKey = /^[0-9a-f]{64}$/i.test(normalizedKey)
-      ? Uint8Array.from(
-          normalizedKey.match(/.{2}/g) ?? [],
-          (byte) => Number.parseInt(byte, 16),
-        )
-      : decodeBytes(normalizedKey);
-    if (publicKey.length !== sodium.crypto_box_PUBLICKEYBYTES) {
-      throw new Error("Contact encryption public key has an invalid length.");
-    }
-    if (sodium.memcmp(publicKey, identity.encryptionPublicKey)) {
-      throw new Error("You cannot add your own identity as a contact.");
-    }
-    const id = sodium.to_hex(sodium.crypto_generichash(16, publicKey, null));
-    const existing = get().chats.find((chat) => chat.id === id);
-    if (existing) {
-      // The chat id is derived from the encryption key alone, so a peer who
-      // rotated their key lands on the same id. If the stored key differs,
-      // the old chat points at a dead address — surface it as a new contact
-      // rather than silently reusing a chat whose messages are undeliverable.
-      if (existing.recipientPubKey !== encodeBytes(publicKey)) {
-        throw new Error(
-          "This contact's encryption key has changed. Remove the old conversation and re-add them with the new key.",
-        );
-      }
-      return existing;
-    }
-    const chat: ChatSummary = {
-      id,
-      recipientPubKey: encodeBytes(publicKey),
-      alias: alias.trim() || "Unnamed Contact",
+    await initVaultSqlite();
+    const newChat: ChatSummary = {
+      id: generateId("chat"),
+      recipientPubKey,
+      peerSigningPubKey: request?.senderPubKey ?? senderKey,
+      alias,
       unreadCount: 0,
       updatedAt: Date.now(),
       kind: "direct",
       pinned: false,
     };
-    await saveEncryptedChat(chat, vaultKey);
-    set((state) => ({ chats: replaceChat(state.chats, chat) }));
-    return chat;
+
+    await sqliteStore.saveChat(newChat);
+    set((state) => ({
+      chats: [...state.chats, newChat],
+      pendingRequests: state.pendingRequests.filter(
+        (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
+      ),
+      isLoading: false,
+    }));
+
+    if (request?.packet) {
+      const packet = request.packet as SignedEnvelope;
+      const { identity } = useVaultStore.getState();
+      if (identity && (await verifySignedEnvelope(packet))) {
+        try {
+          const payload = await openEnvelope(packet.envelope, identity);
+          await storeDecryptedIncomingMessage(newChat, packet, payload);
+        } catch {
+          // Ignore unreadable initial packet while keeping the accepted contact.
+        }
+      }
+    }
+  },
+  dismissPendingRequest: (senderKey) => {
+    set((state) => ({
+      pendingRequests: state.pendingRequests.filter(
+        (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
+      ),
+    }));
+  },
+  setRelayStatus: (status) =>
+    set({ relayStatus: status, isRelayConnected: status === "connected" }),
+
+  loadChats: async () => {
+    try {
+      await initVaultSqlite();
+      const chats = await sqliteStore.getChats();
+      const privateNotesChat = await get().ensurePrivateNotes();
+      const notes = await sqliteStore.getNotes();
+      const mergedChats = chats.some((c) => c.id === privateNotesChat.id)
+        ? chats
+        : [...chats, privateNotesChat];
+      const messagesMap: Record<string, any[]> = {};
+      for (const chat of mergedChats) {
+        messagesMap[chat.id] = await sqliteStore.getMessagesForChat(chat.id);
+      }
+      set({ chats: mergedChats, messagesMap, notes, searchQuery: "", isLoading: false, error: null });
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to load chats",
+        isLoading: false
+      });
+    }
   },
 
-  sendMessage: async (...args) => {
-    const content = args[0];
-    const type = args[1] ?? "text";
-    const ephemeralTimer = args[2];
-    const attachment = args[3];
-    const replyTo = args[4];
-    const chatId = get().activeChatId;
-    if (!chatId) throw new Error("Select a conversation before sending a message.");
-    return withChatLock(chatId, async () => {
-      const { identity, vaultKey } = getVaultMaterial();
-      const chat = get().chats.find((entry) => entry.id === chatId);
-      if (!chat) throw new Error("The active conversation could not be found.");
-      if (chat.kind === "system") {
-        throw new Error("The Welcome Guide is a read-only system conversation.");
-      }
-      if (!content.trim() && !attachment) {
-        throw new Error("A message cannot be empty.");
-      }
-
-      const timestamp = Date.now();
-      const id = crypto.randomUUID();
-      const base: ChatMessage = {
-        id,
-        chatId,
-        senderPubKey: encodeBytes(identity.signingPublicKey),
-        content,
-        type,
-        status: chat.kind === "notes" ? "read" : "queued",
-        timestamp,
-        outgoing: true,
-        ...(ephemeralTimer === undefined ? {} : { ephemeralTimer }),
-        ...(attachment === undefined ? {} : { attachment }),
-        ...(replyTo === undefined ? {} : { replyTo }),
+  addContact: async (alias: string, recipientPubKey: string, peerSigningPubKey?: string) => {
+    set({ isLoading: true, error: null });
+    try {
+      await initVaultSqlite();
+      const newChat: ChatSummary = {
+        id: generateId("chat"),
+        recipientPubKey,
+        peerSigningPubKey: peerSigningPubKey ?? "", // Pinned from share key or first verified envelope
+        alias,
+        unreadCount: 0,
+        updatedAt: Date.now(),
+        kind: "direct",
+        pinned: false,
       };
 
-      if (chat.kind === "notes") {
-        await saveEncryptedMessage(base, vaultKey);
-        const notePlaintext = toPlaintext({
-          content,
-          type,
-          ...(ephemeralTimer === undefined ? {} : { ephemeralTimer }),
-          ...(attachment === undefined ? {} : { attachment }),
-          ...(replyTo === undefined ? {} : { replyTo }),
-        });
-        try {
-          const encrypted = await encryptVaultPayload(notePlaintext, vaultKey);
-          await database.notes.put({
-            id,
-            ciphertext: encrypted.ciphertext,
-            nonce: encrypted.nonce,
-            updatedAt: timestamp,
-          });
-        } finally {
-          notePlaintext.fill(0);
-        }
-      } else {
-        const recipientPublicKey = decodeBytes(chat.recipientPubKey);
-        let session = await getRatchetSession(
-          chatId,
-          identity,
-          recipientPublicKey,
-          vaultKey,
-        );
-        const rotated = await rotateSessionKey(session, "send");
-        session = rotated.session;
-        const payload: InnerPayload = {
-          type,
-          content,
-          ...(ephemeralTimer === undefined ? {} : { ephemeralTimer }),
-          ...(attachment === undefined ? {} : { attachment }),
-          ...(replyTo === undefined ? {} : { replyTo }),
-        };
-        try {
-          const envelope = await buildEnvelope(
-            payload,
-            recipientPublicKey,
-            rotated.messageKey,
-            timestamp,
-            rotated.session.sendCounter - 1,
-          );
-          const packet = await signEnvelope(envelope, identity, id);
-          await saveRatchetSession(chatId, session, vaultKey);
-          await saveEncryptedMessage(base, vaultKey);
-          const updatedChat = { ...chat, updatedAt: timestamp };
-          await saveEncryptedChat(updatedChat, vaultKey);
-          set((state) => ({
-            chats: replaceChat(state.chats, updatedChat),
-            messagesMap: {
-              ...state.messagesMap,
-              [chatId]: [...(state.messagesMap[chatId] ?? []), base],
-            },
-          }));
-          scheduleMessageExpiry(base);
-          await transportManager.enqueue(packet);
-          if (chat.kind === "direct") {
-            void buildTypingSignal("stop", identity, recipientPublicKey)
-              .then((signal) => transportManager.sendTyping(signal))
-              .catch(() => {});
-          }
-        } finally {
-          rotated.messageKey.fill(0);
-          session.sendChainKey.fill(0);
-        }
-        return base;
+      await sqliteStore.saveChat(newChat);
+      set((state) => ({ chats: [...state.chats, newChat], isLoading: false }));
+      return newChat;
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to add chat",
+        isLoading: false
+      });
+      throw error;
+    }
+  },
+
+  sendMessage: async (chatId: string, message: { content: string; attachment?: MessageAttachment }) => {
+    set({ error: null });
+    try {
+      await initVaultSqlite();
+      const store = useChatStore.getState();
+      const chat = store.chats.find(c => c.id === chatId);
+      if (!chat) {
+        throw new Error("Chat not found");
       }
 
-      await saveEncryptedChat({ ...chat, updatedAt: timestamp }, vaultKey);
+      const { identity } = useVaultStore.getState();
+      const messageId = generateMessageId();
+      const timestamp = Date.now();
+      let status: MessageStatus = "sent";
+
+      const recipientPubKeyBytes =
+        chat.kind === "direct" ? tryDecode32ByteKey(chat.recipientPubKey) : null;
+
+      if (recipientPubKeyBytes && identity) {
+        let messageKey: Uint8Array | undefined;
+        let sendChainKey: Uint8Array | undefined;
+        let receiveChainKey: Uint8Array | undefined;
+        let nextSendChainKey: Uint8Array | undefined;
+        try {
+          const validEphemeral =
+            store.ephemeralTtl > 0 &&
+            EPHEMERAL_TIMERS.includes(
+              store.ephemeralTtl as (typeof EPHEMERAL_TIMERS)[number],
+            )
+              ? store.ephemeralTtl
+              : undefined;
+
+          const storedSession = await sqliteStore.getSession(chat.id);
+          let ratchetSession: RatchetSession;
+          if (storedSession) {
+            sendChainKey = decodeBytes(storedSession.sendChainKey);
+            receiveChainKey = decodeBytes(storedSession.receiveChainKey);
+            ratchetSession = {
+              remotePubKey: storedSession.remotePubKey,
+              sendChainKey,
+              receiveChainKey,
+              sendCounter: storedSession.sendCounter,
+              receiveCounter: storedSession.receiveCounter,
+            };
+          } else {
+            ratchetSession = await createRatchetSession(
+              identity.encryptionPublicKey,
+              identity.encryptionPrivateKey,
+              recipientPubKeyBytes,
+            );
+            sendChainKey = ratchetSession.sendChainKey;
+            receiveChainKey = ratchetSession.receiveChainKey;
+          }
+
+          const counter = ratchetSession.sendCounter;
+          const rotated = await rotateSessionKey(ratchetSession, "send");
+          messageKey = rotated.messageKey;
+          nextSendChainKey = rotated.session.sendChainKey;
+
+          const payload: ProtocolInnerPayload = {
+            type: "text",
+            content: message.content,
+            ...(validEphemeral !== undefined ? { ephemeralTimer: validEphemeral } : {}),
+          };
+
+          const envelope = await buildEnvelope(
+            payload,
+            recipientPubKeyBytes,
+            messageKey,
+            timestamp,
+            counter,
+          );
+          const recipientSigningPubKey =
+            chat.peerSigningPubKey && tryDecode32ByteKey(chat.peerSigningPubKey)
+              ? chat.peerSigningPubKey
+              : undefined;
+          const packet = await signEnvelope(
+            envelope,
+            identity,
+            messageId,
+            recipientSigningPubKey,
+          );
+
+          await sqliteStore.saveSession({
+            id: chat.id,
+            remotePubKey: rotated.session.remotePubKey,
+            sendChainKey: encodeBytes(rotated.session.sendChainKey),
+            receiveChainKey: encodeBytes(rotated.session.receiveChainKey),
+            sendCounter: rotated.session.sendCounter,
+            receiveCounter: rotated.session.receiveCounter,
+          });
+
+          try {
+            await transportManager.sendEnvelope(packet);
+            status = "relayAccepted";
+          } catch {
+            status = "queued";
+            if (activeOutbox) {
+              await activeOutbox.enqueue(packet).catch(() => {});
+            }
+          }
+        } finally {
+          recipientPubKeyBytes.fill(0);
+          messageKey?.fill(0);
+          sendChainKey?.fill(0);
+          receiveChainKey?.fill(0);
+          nextSendChainKey?.fill(0);
+        }
+      } else {
+        recipientPubKeyBytes?.fill(0);
+      }
+
+      const newMessage = {
+        id: messageId,
+        chatId,
+        senderPubKey: identity ? encodeBytes(identity.signingPublicKey) : "",
+        content: message.content,
+        type: message.attachment ? "attachment" as const : "text" as const,
+        status,
+        timestamp,
+        outgoing: true,
+        attachment: message.attachment,
+      };
+
+      await sqliteStore.saveMessage(newMessage as any);
+      const updatedChat: ChatSummary = { ...chat, updatedAt: timestamp };
+      await sqliteStore.saveChat(updatedChat);
       set((state) => ({
-        chats: replaceChat(state.chats, { ...chat, updatedAt: timestamp }),
+        chats: state.chats.map((c) => (c.id === chatId ? updatedChat : c)),
         messagesMap: {
           ...state.messagesMap,
-          [chatId]: [...(state.messagesMap[chatId] ?? []), base],
+          [chatId]: [...(state.messagesMap[chatId] || []), newMessage],
         },
       }));
-      scheduleMessageExpiry(base);
-      return base;
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to send message",
+      });
+      throw error;
+    }
+  },
+
+  deleteChat: async (chatId: string) => {
+    set({ isLoading: true, error: null });
+    try {
+      await initVaultSqlite();
+      await sqliteStore.deleteChat(chatId);
+      await sqliteStore.deleteSession(chatId);
+
+      set((state) => {
+        const newMessagesMap = { ...state.messagesMap };
+        delete newMessagesMap[chatId];
+
+        return {
+          chats: state.chats.filter(c => c.id !== chatId),
+          messagesMap: newMessagesMap,
+          activeChatId: state.activeChatId === chatId ? null : state.activeChatId,
+          isLoading: false,
+        };
+      });
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to delete chat",
+        isLoading: false
+      });
+      throw error;
+    }
+  },
+
+  setActiveChat: (chatId) => set({ activeChatId: chatId }),
+
+  broadcastTyping: (chatId, isTyping) => {
+    set((state) => {
+      const typingByChat = { ...state.typingByChat };
+      if (isTyping) {
+        typingByChat[chatId] = true;
+      } else {
+        delete typingByChat[chatId];
+      }
+      return { typingByChat };
     });
   },
 
-  receiveMessage: async (packet) => {
-    const senderEncryptionKey = decodeBytes(packet.senderEncryptionPubKey);
-    const senderKey = encodeBytes(senderEncryptionKey);
-    return withChatLock(senderKey, async () => {
-      const { identity, vaultKey } = getVaultMaterial();
-      if (!(await verifySignedEnvelope(packet))) {
-        throw new Error("Incoming message signature is invalid.");
+  setTyping: (chatId, isTyping) => {
+    set((state) => {
+      const peerTypingByChat = { ...state.peerTypingByChat };
+      if (isTyping) {
+        peerTypingByChat[chatId] = true;
+      } else {
+        delete peerTypingByChat[chatId];
       }
-      // M5: drop a message we have already ingested this session.
-      if (!markMessageSeen(packet.id)) {
-        try {
-          await transportManager.publishReceipt(
-            packet.id,
-            "delivered",
-            senderKey,
-            identity,
-          );
-        } catch {
-          // Acknowledgement is best-effort for already-seen messages.
-        }
-        return;
-      }
-      // P7: reject a replayed or clock-skewed envelope. The timestamp is part
-      // of the signed payload, so it is authenticated. A generous 24h window
-      // tolerates a device with a bad clock while bounding replay.
-      const MAX_SKEW_MS = 24 * 60 * 60 * 1000;
-      const now = Date.now();
-      if (
-        !Number.isSafeInteger(packet.envelope.timestamp) ||
-        packet.envelope.timestamp < now - MAX_SKEW_MS ||
-        packet.envelope.timestamp > now + MAX_SKEW_MS
-      ) {
-        return;
-      }
-      // P7: check the already-persisted store BEFORE mutating any state, so a
-      // replay cannot create a phantom contact or advance a ratchet.
-      const alreadyPersisted = await database.messages.get(packet.id);
-      if (alreadyPersisted) {
-        await transportManager.publishReceipt(packet.id, "delivered", senderKey, identity);
-        return;
-      }
-      // Silently drop anything from a blocked contact, but still acknowledge it
-      // so the sender's delivery state does not hang.
-      const blockedChat = get().chats.find(
-        (entry) => entry.kind === "direct" && entry.recipientPubKey === senderKey,
-      );
-      if (blockedChat?.blocked) {
-        try {
-          await transportManager.publishReceipt(packet.id, "delivered", senderKey, identity);
-        } catch {
-          // Acknowledgement is best-effort for dropped messages.
-        }
-        return;
-      }
-      let chat = get().chats.find(
-        (entry) =>
-          entry.kind === "direct" && entry.recipientPubKey === senderKey,
-      );
-      if (!chat) {
-        // P12: do NOT auto-create a chat or write a ratchet session for an
-        // unsolicited sender. Park the message for explicit user acceptance so
-        // a hostile peer cannot populate the sidebar or grow IndexedDB.
-        if (
-          !get().pendingRequests.some(
-            (request) => request.senderEncryptionPubKey === senderKey,
-          )
-        ) {
-          set((state) => ({
-            pendingRequests: [
-              ...state.pendingRequests,
-              {
-                senderEncryptionPubKey: senderKey,
-                senderPubKey: packet.senderPubKey,
-                packet,
-                receivedAt: Date.now(),
-              },
-            ],
-          }));
-        }
-        return;
-      }
-      // P6: bind the sender's signing identity to this contact. The signature
-      // only proves validity for whatever signing key the packet claims; that
-      // key must be the one we recorded for this contact, or anyone holding the
-      // contact's encryption key could inject messages under an arbitrary key.
-      if (chat.peerSigningPubKey && chat.peerSigningPubKey !== packet.senderPubKey) {
-        return;
-      }
-      let session = await getRatchetSession(
-        chat.id,
-        identity,
-        senderEncryptionKey,
-        vaultKey,
-      );
-      // P8 + P5: only advance and persist the receive ratchet AFTER the
-      // envelope decrypts, and derive-and-skip over a gap so a single dropped
-      // message cannot permanently desync the conversation.
-      const skipped = new Map(session.skippedKeys ?? []);
-      let messageKey: Uint8Array;
-      let advancedSession: RatchetSession;
-      try {
-        const result = await deriveAndSkipReceiveKey(
-          session,
-          packet.envelope.counter,
-          skipped,
-        );
-        messageKey = result.messageKey;
-        advancedSession = result.session;
-      } catch {
-        // Counter out of tolerated range — drop rather than desync.
-        return;
-      }
-      let payload: InnerPayload;
-      try {
-        payload = await openEnvelope(
-          packet.envelope,
-          identity,
-          messageKey,
-        );
-      } finally {
-        messageKey.fill(0);
-      }
-      session = advancedSession;
-      await saveRatchetSession(chat.id, session, vaultKey);
-      session.receiveChainKey.fill(0);
-      const incoming: ChatMessage = {
-        id: packet.id,
-        chatId: chat.id,
-        senderPubKey: packet.senderPubKey,
-        content: payload.content,
-        type: payload.type,
-        status: get().activeChatId === chat.id ? "read" : "delivered",
-        timestamp: packet.envelope.timestamp,
-        outgoing: false,
-        ...(payload.ephemeralTimer === undefined
-          ? {}
-          : { ephemeralTimer: payload.ephemeralTimer }),
-        ...(payload.attachment === undefined
-          ? {}
-          : { attachment: payload.attachment }),
-        ...(payload.replyTo === undefined ? {} : { replyTo: payload.replyTo }),
-      };
-      await saveEncryptedMessage(incoming, vaultKey);
-      const isActive = get().activeChatId === chat.id;
-      const updatedChat: ChatSummary = {
-        ...chat,
-        updatedAt: incoming.timestamp,
-        unreadCount: isActive ? 0 : chat.unreadCount + 1,
-        // P6: record the peer's signing key on first contact so subsequent
-        // messages are bound to this identity.
-        peerSigningPubKey: chat.peerSigningPubKey ?? packet.senderPubKey,
-      };
-      await saveEncryptedChat(updatedChat, vaultKey);
-      set((state) => ({
-        chats: replaceChat(state.chats, updatedChat),
-        messagesMap: {
-          ...state.messagesMap,
-          [chat.id]: [...(state.messagesMap[chat.id] ?? []), incoming],
-        },
-      }));
-      scheduleMessageExpiry(incoming);
-      if (!isActive) {
-        notifyIncoming(updatedChat);
-      }
-      try {
-        await transportManager.publishReceipt(packet.id, "delivered", senderKey, identity);
-        if (isActive) {
-          await transportManager.publishReceipt(packet.id, "read", senderKey, identity);
-        }
-      } catch (error) {
-        set({
-          transportError:
-            error instanceof Error ? error.message : "Could not acknowledge incoming message.",
-        });
-      }
+      return { peerTypingByChat };
     });
   },
 
   markAsRead: async (chatId) => {
-    const { identity, vaultKey } = getVaultMaterial();
-    const chat = get().chats.find((entry) => entry.id === chatId);
-    if (!chat) return;
-    const incoming = (get().messagesMap[chatId] ?? []).filter(
-      (message) => !message.outgoing && message.status === "delivered",
-    );
-    if (chat.unreadCount === 0 && incoming.length === 0) return;
-    const updated =
-      chat.unreadCount === 0 ? chat : { ...chat, unreadCount: 0 };
-    if (chat.unreadCount > 0) await saveEncryptedChat(updated, vaultKey);
-    const readIds = new Set(incoming.map((message) => message.id));
-    const updatedMessages = (get().messagesMap[chatId] ?? []).map((message) =>
-      readIds.has(message.id) ? { ...message, status: "read" as const } : message,
-    );
-    for (const message of incoming) {
-      await saveEncryptedMessage(
-        { ...message, status: "read" },
-        vaultKey,
-      );
-      if (chat.kind === "direct") {
-        try {
-          await transportManager.publishReceipt(
-            message.id,
-            "read",
-            chat.recipientPubKey,
-            identity,
-          );
-        } catch (error) {
-          set({
-            transportError:
-              error instanceof Error ? error.message : "Could not send read receipt.",
-          });
-        }
+    set({ isLoading: true, error: null });
+    try {
+      await initVaultSqlite();
+      const stored = (await sqliteStore.getChats()).find((c) => c.id === chatId);
+      if (stored && stored.unreadCount !== 0) {
+        await sqliteStore.saveChat({ ...stored, unreadCount: 0 });
       }
-    }
-    set((state) => ({
-      chats: replaceChat(state.chats, updated),
-      messagesMap: { ...state.messagesMap, [chatId]: updatedMessages },
-    }));
-  },
-
-  setTyping: (chatId, isTyping) =>
-    set((state) =>
-      state.typingByChat[chatId] === isTyping
-        ? state
-        : { typingByChat: { ...state.typingByChat, [chatId]: isTyping } },
-    ),
-
-  broadcastTyping: (chatId, isTyping) => {
-    const { identity, vaultKey } = useVaultStore.getState();
-    if (!identity || !vaultKey) return;
-    const chat = get().chats.find((entry) => entry.id === chatId);
-    if (!chat || chat.kind !== "direct") return;
-    const now = Date.now();
-    const lastSent = get().typingSentAt[chatId] ?? 0;
-    // Throttle BOTH directions so a burst of keystrokes (including backspace,
-    // which emits "stop" on every key) cannot flood the channel. A single
-    // in-flight "stop" per chat is enough — the peer only needs the latest.
-    if (now - lastSent < TYPING_THROTTLE_MS) return;
-    set((state) => ({
-      typingSentAt: { ...state.typingSentAt, [chatId]: now },
-    }));
-    void buildTypingSignal(
-      isTyping ? "typing" : "stop",
-      identity,
-      decodeBytes(chat.recipientPubKey),
-    )
-      .then((signal) => transportManager.sendTyping(signal))
-      .catch(() => {
-        // Typing is best-effort and must never surface as a transport error.
+      set((state) => ({
+        chats: state.chats.map((c) =>
+          c.id === chatId ? { ...c, unreadCount: 0 } : c,
+        ),
+        isLoading: false,
+      }));
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to mark as read",
+        isLoading: false,
       });
-  },
-
-  receiveTyping: async (signal) => {
-    const { identity, vaultKey } = useVaultStore.getState();
-    if (!identity || !vaultKey) return;
-    const opened = await openTypingSignal(signal, identity);
-    const senderKey = opened.senderEncryptionPubKey;
-    const chat = get().chats.find(
-      (entry) => entry.kind === "direct" && entry.recipientPubKey === senderKey,
-    );
-    // Do not auto-create a contact from a typing signal, and bind the signer
-    // to the recorded identity so a forged signal cannot spoof a peer.
-    if (!chat) return;
-    if (chat.peerSigningPubKey && chat.peerSigningPubKey !== signal.senderPubKey) {
-      return;
     }
-    // The remote peer's typing state is kept separate from our own draft state
-    // so the indicator only ever reflects the other person.
-    set((state) => ({
-      peerTypingByChat: {
-        ...state.peerTypingByChat,
-        [chat.id]: opened.state === "typing",
-      },
-      peerTypingAtByChat: {
-        ...state.peerTypingAtByChat,
-        [chat.id]: Date.now(),
-      },
-    }));
   },
 
   ensurePrivateNotes: async () => {
-    const { vaultKey } = getVaultMaterial();
-    const existing = get().chats.find((chat) => chat.id === PRIVATE_NOTES_CHAT_ID);
-    if (existing) return existing;
-    const chat: ChatSummary = {
-      id: PRIVATE_NOTES_CHAT_ID,
-      recipientPubKey: "",
-      alias: "Private Notes",
-      unreadCount: 0,
-      updatedAt: Date.now(),
-      kind: "notes",
-      pinned: true,
-    };
-    await saveEncryptedChat(chat, vaultKey);
-    set((state) => ({ chats: replaceChat(state.chats, chat) }));
-    return chat;
+    set({ isLoading: true, error: null });
+    try {
+      await initVaultSqlite();
+
+      // Check if already exists in DB
+      const existingChats = await sqliteStore.getChats();
+      const existing = existingChats.find((c: any) => c.id === "private-notes");
+      if (existing) {
+        set({ isLoading: false });
+        return existing;
+      }
+
+      const summary: ChatSummary = {
+        id: "private-notes",
+        recipientPubKey: "",
+        alias: "Private Notes",
+        unreadCount: 0,
+        updatedAt: Date.now(),
+        kind: "notes",
+        pinned: true,
+      };
+
+      // Save private notes chat to SQLite (pinned for visibility)
+      await sqliteStore.saveChat(summary);
+
+      set({ isLoading: false });
+      return summary;
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to ensure private notes",
+        isLoading: false
+      });
+      throw error;
+    }
   },
 
   updateChat: async (chatId, patch) => {
-    const { vaultKey } = getVaultMaterial();
-    const chat = get().chats.find((entry) => entry.id === chatId);
-    if (!chat) return null;
-    const updated: ChatSummary = { ...chat, ...patch, id: chat.id };
-    await saveEncryptedChat(updated, vaultKey);
-    set((state) => ({ chats: replaceChat(state.chats, updated) }));
-    return updated;
+    set({ isLoading: true, error: null });
+    try {
+      await initVaultSqlite();
+      const stored = (await sqliteStore.getChats()).find((c) => c.id === chatId);
+      if (!stored) {
+        set({ isLoading: false });
+        return null;
+      }
+      const next = { ...stored, ...patch };
+      await sqliteStore.saveChat(next);
+      set((state) => ({
+        chats: state.chats.map((c) => (c.id === chatId ? { ...c, ...patch } : c)),
+        isLoading: false,
+      }));
+      return next;
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to update chat",
+        isLoading: false
+      });
+      throw error;
+    }
   },
 
   clearChatMessages: async (chatId) => {
-    const { vaultKey } = getVaultMaterial();
-    const chat = get().chats.find((entry) => entry.id === chatId);
-    const records = await database.messages.where("chatId").equals(chatId).toArray();
-    for (const record of records) {
-      await database.messages.delete(record.id);
-      await database.notes.delete(record.id);
-      await database.outbox.delete(record.id);
-      const timer = ephemeralExpiryTimers.get(record.id);
-      if (timer) {
-        clearTimeout(timer);
-        ephemeralExpiryTimers.delete(record.id);
-      }
-    }
-    if (chat) {
-      const updated = { ...chat, unreadCount: 0, updatedAt: Date.now() };
-      await saveEncryptedChat(updated, vaultKey);
-      set((state) => ({
-        chats: replaceChat(state.chats, updated),
-        messagesMap: { ...state.messagesMap, [chatId]: [] },
-      }));
-      return;
-    }
-    set((state) => ({
-      messagesMap: { ...state.messagesMap, [chatId]: [] },
-    }));
-  },
-
-  updateMessage: async (messageId, patch) => {
-    const { vaultKey } = getVaultMaterial();
-    let target: ChatMessage | undefined;
-    let targetChatId: string | undefined;
-    for (const [chatId, list] of Object.entries(get().messagesMap)) {
-      const found = list.find((message) => message.id === messageId);
-      if (found) {
-        target = found;
-        targetChatId = chatId;
-        break;
-      }
-    }
-    if (!target || !targetChatId) return;
-    const updated: ChatMessage = { ...target, ...patch, id: target.id };
-    await saveEncryptedMessage(updated, vaultKey);
-    set((state) => ({
-      messagesMap: {
-        ...state.messagesMap,
-        [targetChatId as string]: state.messagesMap[targetChatId as string].map(
-          (message) => (message.id === messageId ? updated : message),
-        ),
-      },
-    }));
-  },
-
-  deleteMessages: async (messageIds) => {
-    const { vaultKey } = getVaultMaterial();
-    if (messageIds.length === 0) return;
-    const idSet = new Set(messageIds);
-    for (const messageId of idSet) {
-      await database.messages.delete(messageId);
-      await database.notes.delete(messageId);
-      await database.outbox.delete(messageId);
-      const timer = ephemeralExpiryTimers.get(messageId);
-      if (timer) {
-        clearTimeout(timer);
-        ephemeralExpiryTimers.delete(messageId);
-      }
-    }
-    void vaultKey;
-    set((state) => {
-      const messagesMap: Record<string, ChatMessage[]> = {};
-      for (const [chatId, list] of Object.entries(state.messagesMap)) {
-        messagesMap[chatId] = list.filter((message) => !idSet.has(message.id));
-      }
-      return { messagesMap };
-    });
-  },
-
-  deleteChat: async (chatId) => {
-    const records = await database.messages.where("chatId").equals(chatId).toArray();
-    for (const record of records) {
-      await database.messages.delete(record.id);
-      await database.notes.delete(record.id);
-      await database.outbox.delete(record.id);
-      const timer = ephemeralExpiryTimers.get(record.id);
-      if (timer) {
-        clearTimeout(timer);
-        ephemeralExpiryTimers.delete(record.id);
-      }
-    }
-    await database.chats.delete(chatId);
-    await database.sessions.delete(`contact:${chatId}`);
-    set((state) => ({
-      chats: state.chats.filter((entry) => entry.id !== chatId),
-      messagesMap: { ...state.messagesMap, [chatId]: [] },
-      activeChatId: state.activeChatId === chatId ? null : state.activeChatId,
-    }));
-  },
-
-  loadChats: async () => {
     set({ isLoading: true, error: null });
     try {
-      const { vaultKey } = getVaultMaterial();
-      const records: EncryptedChatRecord[] = await database.chats.toArray();
-      const chats: ChatSummary[] = [];
-      for (const record of records) {
-        const chat = await decryptRecord<ChatSummary>(
-          record.ciphertext,
-          record.nonce,
-          vaultKey,
-          isChatSummary,
-        );
-        chats.push(chat);
-      }
-      const messagesRecords = await database.messages.toArray();
-      const messagesMap: Record<string, ChatMessage[]> = {};
-      for (const chat of chats) {
-        messagesMap[chat.id] = await loadMessages(
-          chat.id,
-          messagesRecords,
-          vaultKey,
-        );
-      }
-      const now = Date.now();
-      const expiredIds = new Set(
-        getExpiredMessageIds(Object.values(messagesMap).flat(), now),
-      );
-      for (const chatMessages of Object.values(messagesMap)) {
-        for (const message of chatMessages) {
-          if (expiredIds.has(message.id)) {
-            await database.messages.delete(message.id);
-            await database.notes.delete(message.id);
-            await database.outbox.delete(message.id);
-            messagesMap[message.chatId] = messagesMap[message.chatId].filter(
-              (existing) => existing.id !== message.id,
-            );
-          } else {
-            scheduleMessageExpiry(message);
-          }
-        }
-      }
-      // The Private Notes thread is a first-class encrypted chat row; make sure
-      // it always exists so the sidebar shows it and notes never fail to save.
-      if (!chats.some((chat) => chat.id === PRIVATE_NOTES_CHAT_ID)) {
-        const notesChat: ChatSummary = {
-          id: PRIVATE_NOTES_CHAT_ID,
-          recipientPubKey: "",
-          alias: "Private Notes",
-          unreadCount: 0,
-          updatedAt: now,
-          kind: "notes",
-          pinned: true,
-        };
-        await saveEncryptedChat(notesChat, vaultKey);
-        chats.push(notesChat);
-        messagesMap[PRIVATE_NOTES_CHAT_ID] = [];
-      }
-      set({
-        chats: sortChats(chats),
-        messagesMap,
-        error: null,
+      await initVaultSqlite();
+      await sqliteStore.deleteMessagesForChat(chatId);
+      set((state) => {
+        const messagesMap = { ...state.messagesMap };
+        delete messagesMap[chatId];
+        return { messagesMap, isLoading: false };
       });
-    } catch (cause: unknown) {
+    } catch (error) {
       set({
-        error:
-          cause instanceof Error
-            ? cause.message
-            : "Could not load encrypted conversations.",
+        error: error instanceof Error ? error.message : "Failed to clear chat messages",
+        isLoading: false,
       });
-      throw cause;
-    } finally {
-      set({ isLoading: false });
+      throw error;
     }
   },
 
-  updateDeliveryStatus: async (messageId, status, signerEncryptionPubKey) => {
-    const { vaultKey } = getVaultMaterial();
-    const chatId = Object.keys(get().messagesMap).find((key) =>
-      get().messagesMap[key].some((message) => message.id === messageId),
-    );
-    if (!chatId) {
-      // The owning chat is not in memory (transport was reset, or the chat
-      // was cleared). Persist the status against the encrypted record so it
-      // is not lost, and surface it on the next loadChats.
-      const record = await database.messages.get(messageId);
-      if (!record) return;
-      const chat = get().chats.find((entry) => entry.id === record.chatId);
-      // Bind the receipt signer to the expected peer of this message so a
-      // forged receipt from any other identity cannot move delivery state.
-      if (
-        signerEncryptionPubKey !== undefined &&
-        chat &&
-        chat.kind === "direct" &&
-        chat.recipientPubKey !== signerEncryptionPubKey
-      ) {
-        return;
+  setActiveNoteId: (id) => set({ activeNoteId: id }),
+  createNote: async (title, body, isDraft = true) => {
+    if (!(await ensureNotesDb(set))) return;
+    try {
+      const note: Note = {
+        id: `note-${Date.now()}`,
+        title,
+        body,
+        snippet: body.slice(0, 120),
+        updatedAt: Date.now(),
+        isDraft,
+        pinned: false,
+        checklist: [],
+        shareIdBlock: '',
+      };
+      await sqliteStore.saveNote(note);
+      set((state) => ({ notes: [note, ...state.notes], activeNoteId: note.id }));
+    } catch {
+      set({ error: NOTE_UNLOCK_MESSAGE });
+    }
+  },
+  updateNote: async (id, updates: Partial<Omit<Note, 'id'>>) => {
+    if (!(await ensureNotesDb(set))) return;
+    try {
+      const note = (await sqliteStore.getNotes()).find((n) => n.id === id);
+      if (!note) return;
+      const mappedUpdates: Partial<Note> = { ...updates, updatedAt: Date.now() };
+      if ('title' in updates || 'body' in updates) {
+        mappedUpdates.snippet = (updates.title || updates.body || "").slice(0, 120);
       }
-      const payload = await decryptRecord<StoredMessage>(
-        record.ciphertext,
-        record.nonce,
-        vaultKey,
-        isStoredMessage,
-      );
-      if (messageStatusRank[status] <= messageStatusRank[payload.status]) return;
-      await saveEncryptedMessage(
-        {
-          id: messageId,
-          chatId: record.chatId,
-          senderPubKey: payload.senderPubKey,
-          content: payload.content,
-          type: payload.type,
-          status,
-          timestamp: record.createdAt,
-          outgoing: payload.outgoing,
-          ...(payload.ephemeralTimer === undefined
-            ? {}
-            : { ephemeralTimer: payload.ephemeralTimer }),
-          ...(payload.attachment === undefined
-            ? {}
-            : { attachment: payload.attachment }),
-          ...(payload.starred === undefined ? {} : { starred: payload.starred }),
-          ...(payload.pinned === undefined ? {} : { pinned: payload.pinned }),
-          ...(payload.reactions === undefined
-            ? {}
-            : { reactions: payload.reactions }),
-          ...(payload.replyTo === undefined ? {} : { replyTo: payload.replyTo }),
-        },
-        vaultKey,
-      );
-      return;
+      const next = { ...note, ...mappedUpdates };
+      await sqliteStore.saveNote(next);
+      set((state) => ({ notes: state.notes.map((n) => (n.id === id ? next : n)) }));
+    } catch {
+      set({ error: NOTE_UNLOCK_MESSAGE });
     }
-    const chat = get().chats.find((entry) => entry.id === chatId);
-    // Bind the receipt signer to the expected peer so a forged receipt from
-    // any other identity cannot move delivery state.
-    if (
-      signerEncryptionPubKey !== undefined &&
-      chat &&
-      chat.kind === "direct" &&
-      chat.recipientPubKey !== signerEncryptionPubKey
-    ) {
-      return;
+  },
+  deleteNote: async (id) => {
+    if (!(await ensureNotesDb(set))) return;
+    try {
+      await sqliteStore.deleteNote(id);
+      set((state) => ({
+        notes: state.notes.filter((n) => n.id !== id),
+        activeNoteId: state.activeNoteId === id ? null : state.activeNoteId,
+      }));
+    } catch {
+      set({ error: NOTE_UNLOCK_MESSAGE });
     }
-    const current = get().messagesMap[chatId].find(
-      (message) => message.id === messageId,
-    );
-    if (!current || messageStatusRank[status] <= messageStatusRank[current.status]) {
-      return;
-    }
-    const updated = { ...current, status };
-    await saveEncryptedMessage(updated, vaultKey);
-    set((state) => ({
-      messagesMap: {
-        ...state.messagesMap,
-        [chatId]: state.messagesMap[chatId].map((message) =>
-          message.id === messageId ? updated : message,
-        ),
-      },
-    }));
   },
 }));
 
 registerMemoryKeyCleanup(() => {
-  transportManager.stop();
-  chatServicesStarted = false;
-  for (const timer of ephemeralExpiryTimers.values()) clearTimeout(timer);
-  ephemeralExpiryTimers.clear();
-  useChatStore.setState({
-    activeChatId: null,
-    chats: [],
-    messagesMap: {},
-    pendingRequests: [],
-    isRelayConnected: false,
-    relayStatus: "disconnected",
-    transportError: null,
-    typingByChat: {},
-    peerTypingByChat: {},
-    peerTypingAtByChat: {},
-    typingSentAt: {},
-    isLoading: false,
-    error: null,
-    channels: [],
-    devices: [],
-    ephemeralTtl: null,
-    toasts: [],
-    globalSearch: "",
-    vaultModalOpen: false,
-    sidebarOpen: false,
-    replyTo: null,
-  });
+  clearSensitiveMemoryState();
 });
 
-export function startChatServices(): () => void {
-  if (chatServicesStarted) {
-    return () => {};
+useVaultStore.subscribe((state, prevState) => {
+  if (!state.isUnlocked && prevState.isUnlocked) {
+    clearSensitiveMemoryState();
+    return;
   }
-  const { identity, vaultKey, isUnlocked } = useVaultStore.getState();
-  if (!isUnlocked || !identity || !vaultKey) {
-    throw new Error("Unlock the vault before starting relay transport.");
+  if (
+    chatServicesStarted &&
+    state.isUnlocked &&
+    state.vaultKey &&
+    state.identity &&
+    (!prevState.isUnlocked || prevState.identity !== state.identity)
+  ) {
+    startTransportIfReady();
   }
-  chatServicesStarted = true;
-  transportManager.start(vaultKey, encodeBytes(identity.encryptionPublicKey), {
-    onMessage: (packet) => useChatStore.getState().receiveMessage(packet),
-    onTyping: (signal) => useChatStore.getState().receiveTyping(signal),
-    onReceipt: (messageId, status, signerEncryptionPubKey) =>
-      void useChatStore
-        .getState()
-        .updateDeliveryStatus(messageId, status, signerEncryptionPubKey),
-    onSent: (messageId) =>
-      void useChatStore.getState().updateDeliveryStatus(messageId, "sent"),
-    onConnectionChange: (relayStatus) =>
-      useChatStore.getState().setRelayStatus(relayStatus),
-    onError: (error) =>
-      useChatStore.setState({ transportError: error.message }),
-  });
-  return () => {
-    chatServicesStarted = false;
-    transportManager.stop();
-  };
-}
+});
+
+useSettingsStore.subscribe((state, prevState) => {
+  if (
+    chatServicesStarted &&
+    state.relayUrl !== prevState.relayUrl &&
+    useVaultStore.getState().isUnlocked
+  ) {
+    startTransportIfReady();
+  }
+});

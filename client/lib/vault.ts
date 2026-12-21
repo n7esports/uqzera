@@ -58,6 +58,28 @@ export interface FlagRecord {
   value: boolean;
 }
 
+export interface EncryptedValue {
+  nonce: Uint8Array;
+  ciphertext: Uint8Array;
+}
+
+export interface DEKVaultRecord {
+  id: "primary";
+  lockSalt: Uint8Array;
+  recoverySalt: Uint8Array;
+  lockWrappedDEK: EncryptedValue;
+  recoveryWrappedDEK: EncryptedValue;
+  encryptedRecoveryPhrase: EncryptedValue;
+  createdAt: number;
+}
+
+export interface EncryptedVaultRowRecord extends EncryptedValue {
+  id: string;
+  table: string;
+  rowId: string;
+  scopeTag: string;
+}
+
 /**
  * The device vault key is never stored in plaintext next to the data it
  * protects. It is a random 32-byte key that is itself encrypted ("wrapped")
@@ -73,11 +95,14 @@ export interface FlagRecord {
 const WRAPPER_KEY_DATABASE = "cloak-vault-wrapper";
 const WRAPPER_KEY_STORE = "keys";
 const WRAPPER_KEY_ID = "vault-wrapper";
+const WRAPPER_KEY_AAD_TAG = "vault/wrapper/v1";
+const WRAPPER_KEY_AAD = new TextEncoder().encode(WRAPPER_KEY_AAD_TAG);
 
 interface WrappedVaultKeyEnvelope {
   version: 1;
   iv: string;
   ciphertext: string;
+  aad?: typeof WRAPPER_KEY_AAD_TAG;
 }
 
 export class VaultStoragePermissionError extends Error {
@@ -124,6 +149,8 @@ class UQZERADatabase extends Dexie {
   sessions!: Table<EncryptedSessionRecord, string>;
   outbox!: Table<QueuedEnvelopeRecord, string>;
   flags!: Table<FlagRecord, string>;
+  dekVault!: Table<DEKVaultRecord, DEKVaultRecord["id"]>;
+  encryptedRows!: Table<EncryptedVaultRowRecord, string>;
 
   constructor() {
     super("UQZERADatabase");
@@ -150,10 +177,27 @@ class UQZERADatabase extends Dexie {
       outbox: "id, nextAttemptAt, createdAt",
       flags: "key",
     });
+    this.version(4).stores({
+      vault: "id",
+      chats: "id, updatedAt",
+      messages: "id, chatId, createdAt",
+      notes: "id, updatedAt",
+      sessions: "id, updatedAt",
+      outbox: "id, nextAttemptAt, createdAt",
+      flags: "key",
+      dekVault: "id",
+      encryptedRows: "id, scopeTag",
+    });
   }
 }
 
 export const database = new UQZERADatabase();
+const vaultWipeCleanups = new Set<() => void>();
+
+export function registerVaultWipeCleanup(cleanup: () => void): () => void {
+  vaultWipeCleanups.add(cleanup);
+  return () => vaultWipeCleanups.delete(cleanup);
+}
 
 export async function getDB(): Promise<typeof database> {
   await database.open();
@@ -249,32 +293,50 @@ export async function wrapVaultKey(key: Uint8Array): Promise<WrappedVaultKeyEnve
   const wrapper = await getOrCreateWrapperKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const keyBuffer = new Uint8Array(key); // fresh ArrayBuffer-backed copy
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    wrapper,
-    keyBuffer,
-  );
-  const ivEncoded = bytesToBase64(iv); // snapshot before wiping the buffer
-  keyBuffer.fill(0);
-  iv.fill(0);
-  return {
-    version: 1,
-    iv: ivEncoded,
-    ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
-  };
+  try {
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: WRAPPER_KEY_AAD },
+      wrapper,
+      keyBuffer,
+    );
+    const ivEncoded = bytesToBase64(iv); // snapshot before wiping the buffer
+    return {
+      version: 1,
+      iv: ivEncoded,
+      ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
+      aad: WRAPPER_KEY_AAD_TAG,
+    };
+  } finally {
+    keyBuffer.fill(0);
+    iv.fill(0);
+  }
 }
 
 export async function unwrapVaultKey(envelope: WrappedVaultKeyEnvelope): Promise<Uint8Array> {
+  if (envelope.aad !== undefined && envelope.aad !== WRAPPER_KEY_AAD_TAG) {
+    throw new VaultCorruptionError("The saved device vault key has an invalid AAD tag.");
+  }
   const wrapper = await getOrCreateWrapperKey();
   const iv = new Uint8Array(base64ToBytes(envelope.iv));
   const ciphertext = new Uint8Array(base64ToBytes(envelope.ciphertext));
   try {
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
-      wrapper,
-      ciphertext,
-    );
-    return new Uint8Array(plaintext);
+    try {
+      const plaintext = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: WRAPPER_KEY_AAD },
+        wrapper,
+        ciphertext,
+      );
+      return new Uint8Array(plaintext);
+    } catch (error) {
+      // Backwards-compatible fallback only for legacy v1 records written without AAD.
+      if (envelope.aad !== undefined) throw error;
+      const plaintext = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv },
+        wrapper,
+        ciphertext,
+      );
+      return new Uint8Array(plaintext);
+    }
   } finally {
     iv.fill(0);
   }
@@ -308,7 +370,8 @@ export async function readLocalVaultKey(): Promise<Uint8Array | null> {
       !("iv" in parsed) ||
       typeof parsed.iv !== "string" ||
       !("ciphertext" in parsed) ||
-      typeof parsed.ciphertext !== "string"
+      typeof parsed.ciphertext !== "string" ||
+      ("aad" in parsed && parsed.aad !== undefined && parsed.aad !== WRAPPER_KEY_AAD_TAG)
     ) {
       throw new VaultCorruptionError("The saved device vault key is invalid.");
     }
@@ -446,8 +509,70 @@ export async function decryptIdentityWithVaultKey(
   }
 }
 
+// F-10/F-11 (client-side replacement for the deleted /api/data/export route):
+// exports the local vault as an encrypted-at-rest JSON blob. Rows are read
+// directly from IndexedDB in the browser — never through a server route, which
+// could not access per-device IndexedDB anyway. The output contains only the
+// already-encrypted vault rows (including vault, dekVault, and encryptedRows);
+// no plaintext is produced.
+export async function exportVaultData(): Promise<Blob> {
+  await database.open();
+  const [vault, dekVault, encryptedRows, chats, messages, sessions, notes, outbox] =
+    await Promise.all([
+      database.vault.toArray(),
+      database.dekVault.toArray(),
+      database.encryptedRows.toArray(),
+      database.chats.toArray(),
+      database.messages.toArray(),
+      database.sessions.toArray(),
+      database.notes.toArray(),
+      database.outbox.toArray(),
+    ]);
+  return new Blob(
+    [
+      JSON.stringify({
+        exportedAt: new Date().toISOString(),
+        vault,
+        dekVault,
+        encryptedRows,
+        chats,
+        messages,
+        sessions,
+        notes,
+        outbox,
+      }),
+    ],
+    { type: "application/json" },
+  );
+}
+
+// F-10/F-11 (client-side replacement for the deleted /api/data/delete route):
+// wipes all local vault data. Requires an explicit confirmation token to
+// prevent accidental calls, mirroring the old API contract but executed
+// entirely on-device.
+export async function deleteAllVaultData(confirm: string): Promise<void> {
+  if (confirm !== "DELETE_ALL_DATA") {
+    throw new Error("Missing confirmation. Pass 'DELETE_ALL_DATA'.");
+  }
+  await database.open();
+  await Promise.all([
+    database.chats.clear(),
+    database.messages.clear(),
+    database.sessions.clear(),
+    database.notes.clear(),
+    database.outbox.clear(),
+  ]);
+}
+
 export async function wipeVaultDatabase(): Promise<void> {
   const errors: unknown[] = [];
+  for (const cleanup of vaultWipeCleanups) {
+    try {
+      cleanup();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
   if (typeof indexedDB === "undefined") {
     errors.push(
       new Error("IndexedDB is unavailable; stored databases could not be erased."),

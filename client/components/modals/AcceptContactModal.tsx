@@ -10,7 +10,7 @@ interface AcceptContactModalProps {
   onClose: () => void;
 }
 
-export default function AcceptContactModal({ open, senderEncryptionPubKey, packet, onClose }: AcceptContactModalProps) {
+export default function AcceptContactModal({ open, senderEncryptionPubKey, packet: _packet, onClose }: AcceptContactModalProps) {
   const [nickname, setNickname] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,8 +21,8 @@ export default function AcceptContactModal({ open, senderEncryptionPubKey, packe
   const handleSave = async () => {
     setError(null);
     const trimmed = nickname.trim();
-    if (!trimmed) {
-      setError("Enter a nickname.");
+    if (trimmed.length < 1 || trimmed.length > 40) {
+      setError("Nickname must be 1–40 characters.");
       return;
     }
     setSaving(true);
@@ -39,7 +39,7 @@ export default function AcceptContactModal({ open, senderEncryptionPubKey, packe
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="flex w-full max-w-md flex-col rounded-lg border border-hairline bg-surface-container shadow-panel">
+      <div className="flex w-full max-w-md flex-col rounded-lg border border-hairline bg-surface-container shadow-panel glass-strong">
         <div className="flex items-center justify-between border-b border-hairline px-5 py-4">
           <h3 className="font-sans text-base font-semibold text-on-surface">Accept Contact</h3>
           <button onClick={onClose} className="rounded-lg p-1.5 text-on-surface-variant transition hover:bg-surface-container hover:text-on-surface">
@@ -52,6 +52,7 @@ export default function AcceptContactModal({ open, senderEncryptionPubKey, packe
             <span className="text-xs font-medium text-on-surface-variant">Nickname</span>
             <input
               value={nickname}
+              maxLength={40}
               onChange={(e) => setNickname(e.target.value)}
               placeholder="How you know them"
               className="w-full rounded-xl border border-hairline bg-surface-container px-3 py-2.5 text-sm text-on-surface outline-none focus:border-primary"

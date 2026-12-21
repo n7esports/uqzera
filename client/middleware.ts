@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { jwtVerify } from "jose/jwt/verify";
 
 const CSS_VARS = `:root {
   --surface: #0f131c;
@@ -116,11 +117,41 @@ function generateNonce(): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
+// Loose End 1 (F-02): verify the signed session cookie issued by /api/auth/signin.
+async function hasValidSession(request: NextRequest): Promise<boolean> {
+  const token = request.cookies.get("uqzera_session")?.value;
+  if (!token) return false;
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 32) return false; // fail closed if misconfigured
+  try {
+    await jwtVerify(token, new TextEncoder().encode(secret), {
+      issuer: "uqzera",
+      audience: "uqzera-web",
+      algorithms: ["HS256"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const isProduction = process.env.NODE_ENV === "production";
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const nonce = generateNonce();
+
+  // Loose End 1 (F-02): protect authenticated routes; redirect unauthenticated users to sign-in.
+  if (process.env.NEXT_PUBLIC_LEGACY_AUTH === "true" && path.startsWith("/chats")) {
+    if (!(await hasValidSession(request))) {
+      const redirectUrl = new URL("/auth/sign-in", request.url);
+      const response = NextResponse.redirect(redirectUrl);
+      response.headers.set("X-Content-Type-Options", "nosniff");
+      response.headers.set("X-Frame-Options", "DENY");
+      response.headers.set("Referrer-Policy", "no-referrer");
+      return response;
+    }
+  }
 
   // Allow crawler and static metadata files without CSP/nonce
   const userAgent = request.headers.get("user-agent") || "";
@@ -134,23 +165,24 @@ export function middleware(request: NextRequest) {
   if (path === "/maintenance") {
     return new NextResponse(MAINTENANCE_HTML, {
       status: 503,
-      headers: { "Content-Type": "text/html" },
+      headers: {
+        "Content-Type": "text/html",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+      },
     });
   }
   if (path === "/forbidden") {
     return new NextResponse(FORBIDDEN_HTML, {
       status: 403,
-      headers: { "Content-Type": "text/html" },
+      headers: {
+        "Content-Type": "text/html",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+      },
     });
-  }
-
-  // Rate-limit login API routes (in-process memory; upgrade to Redis at scale)
-  if (path === "/api/auth/login" || path === "/api/auth/signup") {
-    const forwarded = request.headers.get("x-forwarded-for");
-    const ip = forwarded ? forwarded.split(",")[0].trim() : "unknown";
-    const key = `${path}:${ip}`;
-    // ... see client/lib/rateLimit.ts for the full sliding-window implementation;
-    // use that module from API routes that parse the request body themselves.
   }
 
   // CSP in production: nonce-based for scripts; connect to Supabase and relay;
@@ -187,12 +219,15 @@ export function middleware(request: NextRequest) {
       headers: requestHeaders,
     },
   });
-  response.headers.set("Content-Security-Policy", cspDirectives);
+  if (cspDirectives) {
+    response.headers.set("Content-Security-Policy", cspDirectives);
+  }
   response.headers.set("x-nonce", nonce);
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("Referrer-Policy", "no-referrer");
   response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  return response;
 }
 
 export const config = {

@@ -1,290 +1,627 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import QRCode from "qrcode";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import {
+  X,
+  QrCode,
+  Camera,
+  Upload,
+  Copy,
+  UserPlus,
+  Image as ImageIcon,
+  Loader2,
+  AlertTriangle,
+} from "lucide-react";
+import { useTheme } from "../providers/ThemeProvider";
 import { useChatStore } from "../../store/useChatStore";
 import { useVaultStore } from "../../store/useVaultStore";
-import { initCrypto } from "../../lib/crypto";
-import { encodeBytes } from "../../lib/protocol";
-import IconKey from "../icons/IconKey";
-import IconCopy from "../icons/IconCopy";
+import { decodeBytes, encodeBytes } from "../../lib/protocol";
+import { parseShareKey } from "../../lib/contracts/shareKey";
 import BoxQRCode from "../icons/BoxQRCode";
 
-const TAB_ALLOWED = /^[0-9a-fA-F]+$/;
-
-export default function AddContactModal({
-  open,
-  onClose,
-}: {
-  open: boolean;
+interface AddContactModalProps {
+  isOpen: boolean;
   onClose: () => void;
-}) {
-  const [tab, setTab] = useState<"mycode" | "add">("mycode");
-  const [hexKey, setHexKey] = useState("");
-  const [nickname, setNickname] = useState("");
-  const [myCodeKey, setMyCodeKey] = useState<string>("");
-  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+}
+
+export default function AddContactModal({ isOpen, onClose }: AddContactModalProps) {
+  const { theme } = useTheme();
+  const { addContact, showToast, chats } = useChatStore();
+  const identity = useVaultStore((state) => state.identity);
+
+  const myCodeID = useMemo(() => {
+    if (!identity) return "";
+    return `uqz1.${[...identity.encryptionPublicKey, ...identity.signingPublicKey]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("")}`;
+  }, [identity]);
+
+  const [activeTab, setActiveTab] = useState<"mycode" | "scan" | "add">("mycode");
+  const [scannedShareId, setScannedShareId] = useState("");
+  const [scannedNickname, setScannedNickname] = useState("");
+  const [manualShareId, setManualShareId] = useState("");
+  const [manualNickname, setManualNickname] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [decoding, setDecoding] = useState(false);
+  const [showTestQR, setShowTestQR] = useState(false);
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const animationRef = useRef<number>();
 
-  const identity = useVaultStore((s) => s.identity);
-  const addContact = useChatStore((s) => s.addContact);
-  const showToast = useChatStore((s) => s.showToast);
+  const isLight = theme === "light";
+  const modalBg = isLight ? "bg-white" : "bg-[#121824]";
+  const modalBorder = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
+  const inputBg = isLight ? "bg-[#F8F9FB]" : "bg-[#0A0D14]";
+  const inputBorder = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
+  const textPrimary = isLight ? "text-[#111827]" : "text-gray-100";
+  const textSecondary = isLight ? "text-[#4B5563]" : "text-gray-300";
+  const textMuted = isLight ? "text-[#6B7280]" : "text-gray-400";
+  const placeholderText = isLight ? "placeholder:text-[#6B7280]" : "placeholder:text-gray-500";
+  const accent = isLight ? "text-[#0F766E]" : "text-[#10B981]";
+  const accentBg = isLight ? "bg-[#0F766E]/10" : "bg-[#10B981]/10";
+  const accentBorder = isLight ? "border-[#0F766E]" : "border-[#10B981]";
+  const accentSolid = isLight
+    ? "bg-[#0F766E] text-white hover:bg-[#0D6560]"
+    : "bg-[#10B981] text-[#080C14] hover:bg-[#059669]";
+  const focusBorder = isLight ? "focus:border-[#0F766E]" : "focus:border-[#10B981]";
+  const hoverBg = isLight ? "hover:bg-slate-50" : "hover:bg-white/5";
+  const activeTabBg = isLight ? "bg-[#0F766E]/10" : "bg-[#10B981]/10";
+  const dropzoneBg = isLight ? "bg-[#F8F9FB]" : "bg-[#0A0D14]";
+  const dropzoneBorder = isLight ? "border-[#E5E7EB]" : "border-white/[0.08]";
+  const disabledBtn = isLight
+    ? "bg-[#F8F9FB] text-[#9CA3AF] border border-[#E5E7EB] cursor-not-allowed"
+    : "bg-[#0A0D14] text-gray-500 border border-white/[0.08] cursor-not-allowed";
 
-  // Generate "My Code" QR whenever identity is available
+  // Cleanup camera on unmount or tab change
   useEffect(() => {
-    if (!open || tab !== "mycode" || !identity) return;
-    let cancelled = false;
-    (async () => {
-      const sodium = await initCrypto();
-      const hex = encodeBytes(identity.encryptionPublicKey);
-      const payload = `cloak:${hex}`;
-      setMyCodeKey(hex);
-      // Draw rounded-dot QR to canvas
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const size = 256;
-      const moduleCount = 25;
-      const margin = 2;
-      const totalModules = moduleCount + margin * 2;
-      const cellSize = size / totalModules;
-      const dotRadius = cellSize * 0.45;
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      // Background
-      const surface = getComputedStyle(document.documentElement)
-        .getPropertyValue("--surface")
-        .trim();
-      ctx.fillStyle = surface;
-      ctx.fillRect(0, 0, size, size);
-      // Generate QR matrix
-      const qr = QRCode.create(payload, {
-        errorCorrectionLevel: "H",
-        margin,
-      } as any);
-      const modules = qr.modules.data;
-      const qrSize = qr.modules.size;
-      const primary = getComputedStyle(document.documentElement)
-        .getPropertyValue("--primary")
-        .trim();
-      ctx.fillStyle = primary;
-      for (let row = 0; row < qrSize; row++) {
-        for (let col = 0; col < qrSize; col++) {
-          if (modules[row * qrSize + col]) {
-            const cx = (col + margin) * cellSize + cellSize / 2;
-            const cy = (row + margin) * cellSize + cellSize / 2;
-            ctx.beginPath();
-            ctx.arc(cx, cy, dotRadius, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      }
-      // Convert canvas to data URL for img fallback / preview
-      const url = canvas.toDataURL("image/png");
-      if (!cancelled) setQrDataUrl(url);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, tab, identity]);
-
-  // Reset when opening
-  useEffect(() => {
-    if (open) {
-      setTab("mycode");
-      setHexKey("");
-      setNickname("");
-      setCopied(false);
-      setSaving(false);
+    if (activeTab !== "scan" || !isOpen) {
+      stopCamera();
     }
-  }, [open]);
+    return () => stopCamera();
+  }, [activeTab, isOpen]);
 
-  const handleCopy = useCallback(async () => {
+  const stopCamera = () => {
+    if (animationRef.current) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = undefined;
+    }
+    if (videoRef.current?.srcObject) {
+      const stream = videoRef.current.srcObject as MediaStream;
+      stream.getTracks().forEach((track) => track.stop());
+      videoRef.current.srcObject = null;
+    }
+    setScanning(false);
+  };
+
+  const startCamera = async () => {
     try {
-      await navigator.clipboard.writeText(myCodeKey);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // ignore
+      setCameraError("");
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        setScanning(true);
+        scanFrame();
+      }
+    } catch (err) {
+      setCameraError("Camera access denied. Please grant permission or use screenshot upload.");
+      console.error("Camera error:", err);
     }
-  }, [myCodeKey]);
+  };
 
-  const handleSaveContact = async () => {
+  const scanFrame = () => {
+    if (!scanning || !videoRef.current || !canvasRef.current) return;
+
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    if (video.readyState === video.HAVE_ENOUGH_DATA && ctx) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0);
+
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+      // Try BarcodeDetector API first
+      if ("BarcodeDetector" in window) {
+        try {
+          const BarcodeDetectorClass = (window as any).BarcodeDetector;
+          const detector = new BarcodeDetectorClass({ formats: ["qr_code"] });
+          detector.detect(imageData).then((codes: any[]) => {
+            if (codes.length > 0) {
+              handleDecodedResult(codes[0].rawValue);
+            } else if (scanning) {
+              animationRef.current = requestAnimationFrame(scanFrame);
+            }
+          }).catch(() => {
+            if (scanning) animationRef.current = requestAnimationFrame(scanFrame);
+          });
+          return;
+        } catch {}
+      }
+
+      // Fallback: would use jsQR here if loaded
+      if (scanning) {
+        animationRef.current = requestAnimationFrame(scanFrame);
+      }
+    } else if (scanning) {
+      animationRef.current = requestAnimationFrame(scanFrame);
+    }
+  };
+
+  const handleFileUpload = async (file: File) => {
+    setDecoding(true);
+    try {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(file);
+      await new Promise((resolve) => (img.onload = resolve));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) throw new Error("Canvas context unavailable");
+      ctx.drawImage(img, 0, 0);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+      let result: string | null = null;
+
+      // Try BarcodeDetector
+      if ("BarcodeDetector" in window) {
+        try {
+          const detector = new (window as any).BarcodeDetector({ formats: ["qr_code"] });
+          const codes = await detector.detect(imageData);
+          if (codes.length > 0) result = codes[0].rawValue;
+        } catch {}
+      }
+
+      // Try jsQR if available
+      if (!result && (window as any).jsQR) {
+        const jsQR = (window as any).jsQR;
+        const code = jsQR(imageData.data, canvas.width, canvas.height);
+        if (code) result = code.data;
+      }
+
+      if (result) {
+        handleDecodedResult(result);
+      } else {
+        alert("Could not decode QR code. Please try a clearer image.");
+      }
+    } catch (err) {
+      console.error("QR decode error:", err);
+      alert("Failed to process image.");
+    } finally {
+      setDecoding(false);
+    }
+  };
+
+  const handleDecodedResult = (result: string) => {
+    // Expect uqz1... format
+    const match = result.match(/(uqz1[a-zA-Z0-9.]+)/);
+    if (match) {
+      setScannedShareId(match[1]);
+      setScannedNickname("");
+      stopCamera();
+      setActiveTab("add"); // Auto-switch to add tab with prefilled data
+    } else {
+      setScannedShareId(result);
+    }
+  };
+
+  const handleSaveContact = useCallback(async (shareId: string, nickname: string) => {
     setError(null);
-    const trimmed = hexKey.trim().replace(/[\s\u200B-\u200D\uFEFF]/g, "").replace(/^cloak:/i, "");
-    if (!trimmed || trimmed.length < 43) {
-      setError("Enter a valid Base64 public key.");
+    const alias = nickname.trim();
+    if (alias.length < 1 || alias.length > 40) {
+      setError("Nickname must be 1–40 characters.");
       return;
     }
-    if (!nickname.trim()) {
-      setError("Enter a nickname.");
+    let publicKey: Uint8Array;
+    let peerSigningPubKey: string | undefined;
+    const pastedKey = shareId.trim();
+    if (pastedKey.startsWith("uqz1.")) {
+      const parsed = parseShareKey(pastedKey, myCodeID || undefined);
+      if (!parsed.ok) {
+        setError(
+          parsed.reason === "self"
+            ? "You cannot add your own identity as a contact."
+            : "Enter a valid uqz1. ID or public key."
+        );
+        return;
+      }
+      publicKey = parsed.bytes.slice(0, 32);
+      peerSigningPubKey = encodeBytes(parsed.bytes.slice(32, 64));
+    } else {
+      const legacyKey = pastedKey
+        .replace(/[\s\u200B-\u200D\uFEFF]/g, "")
+        .replace(/^(?:uqzera|cloak):/i, "");
+      try {
+        publicKey = /^[0-9a-f]{64}$/i.test(legacyKey)
+          ? Uint8Array.from(
+              legacyKey.match(/.{2}/g) ?? [],
+              (byte) => Number.parseInt(byte, 16),
+            )
+          : decodeBytes(legacyKey);
+      } catch {
+        setError("Enter a valid uqz1. ID or public key.");
+        return;
+      }
+      if (publicKey.length !== 32) {
+        setError("Enter a valid uqz1. ID or public key.");
+        return;
+      }
+      if (
+        identity &&
+        publicKey.every((byte, index) => byte === identity.encryptionPublicKey[index])
+      ) {
+        setError("You cannot add your own identity as a contact.");
+        return;
+      }
+    }
+    const normalizedKey = encodeBytes(publicKey);
+    if (chats.some((chat) => chat.recipientPubKey === normalizedKey)) {
+      setError("This contact is already in your contacts.");
       return;
     }
     setSaving(true);
     try {
-      const chat = await addContact(nickname.trim(), trimmed);
+      const chat = await addContact(alias, normalizedKey, peerSigningPubKey);
       showToast({ id: crypto.randomUUID(), message: `Contact "${chat.alias}" added.`, type: "success" });
-      setHexKey("");
-      setNickname("");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add contact.");
     } finally {
       setSaving(false);
     }
-  };
+  }, [addContact, chats, identity, myCodeID, showToast, onClose]);
 
-  if (!open) return null;
+  const handleCopyShareId = useCallback(async () => {
+    if (!myCodeID) return;
+    try {
+      await navigator.clipboard.writeText(myCodeID);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore
+    }
+  }, [myCodeID]);
+
+  // Reset when opening
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab("mycode");
+      setManualShareId("");
+      setManualNickname("");
+      setScannedShareId("");
+      setScannedNickname("");
+      setCopied(false);
+      setSaving(false);
+      setError(null);
+      setShowTestQR(false);
+    }
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="flex w-full max-w-md flex-col rounded-lg border border-hairline bg-surface-container shadow-panel">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 animate-fade-in">
+      <div
+        className={`w-full max-w-md rounded-2xl border ${modalBorder} ${modalBg} overflow-hidden animate-slide-up shadow-2xl`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-contact-title"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-5 py-4">
-          <h3 className="font-sans text-base font-semibold text-on-surface">
+        <div className={`flex items-center justify-between border-b ${modalBorder} px-4 py-3`}>
+          <h2 id="add-contact-title" className={`text-lg font-semibold ${textPrimary}`}>
             Add Contact
-          </h3>
+          </h2>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-on-surface-variant transition hover:bg-surface-container hover:text-on-surface"
+            className={`flex h-8 w-8 items-center justify-center rounded-lg ${textMuted} ${hoverBg} transition-colors`}
+            aria-label="Close"
           >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              width={18}
-              height={18}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.5}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
+            <X className="h-5 w-5" strokeWidth={2} />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-hairline px-4">
-          <button
-            onClick={() => setTab("mycode")}
-            className={`flex-1 border-b-2 px-3 py-2.5 text-sm font-medium transition ${
-              tab === "mycode"
-                ? "border-primary text-primary"
-                : "border-transparent text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            My Code
-          </button>
-          <button
-            onClick={() => setTab("add")}
-            className={`flex-1 border-b-2 px-3 py-2.5 text-sm font-medium transition ${
-              tab === "add"
-                ? "border-primary text-primary"
-                : "border-transparent text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            Add Contact
-          </button>
+        <div className={`flex border-b ${modalBorder} px-1`}>
+          {[
+            { id: "mycode", label: "My Code", icon: QrCode },
+            { id: "scan", label: "Scan QR", icon: Camera },
+            { id: "add", label: "Add Contact", icon: UserPlus },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as "mycode" | "scan" | "add")}
+              className={`flex-1 flex items-center justify-center gap-2 py-3 text-sm font-medium transition-colors rounded-t-lg ${
+                activeTab === tab.id
+                  ? `${activeTabBg} ${accent} border-b-2 ${accentBorder}`
+                  : `${textMuted} ${hoverBg}`
+              }`}
+            >
+              <tab.icon className="h-4 w-4" strokeWidth={2} />
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {/* Content */}
-        <div className="p-5">
-          {tab === "mycode" && (
-            <div className="flex flex-col items-center gap-4">
-              {/* QR with center IconKey */}
-              <div className="relative rounded-xl border border-hairline bg-surface-container p-3">
-                {myCodeKey && (
-                  <BoxQRCode payload={`cloak:${myCodeKey}`} size={192} />
+        {/* Tab Panels */}
+        <div className="p-4 max-h-[60vh] overflow-y-auto">
+          {/* My Code Tab */}
+          {activeTab === "mycode" && (
+            <div className="space-y-4 text-center">
+              <p className={textSecondary}>Share this code to receive messages</p>
+              <div
+                className={`relative mx-auto flex h-64 w-64 items-center justify-center rounded-2xl border ${inputBorder} bg-[#0A0D14] p-3`}
+              >
+                {myCodeID ? (
+                  <BoxQRCode payload={myCodeID} size={232} />
+                ) : (
+                  <div className="flex flex-col items-center justify-center gap-2 px-4 text-center">
+                    <QrCode className="h-10 w-10 text-gray-500" strokeWidth={1.5} />
+                    <p className="text-xs text-gray-400">
+                      Unlock your vault to generate your real Share ID and QR code.
+                    </p>
+                  </div>
                 )}
               </div>
-
-              {/* Hex key + copy */}
-              {myCodeKey && (
-                <div className="flex w-full items-center gap-2 rounded-xl border border-hairline bg-surface-container px-3 py-2">
-                  <code className="flex-1 truncate font-mono text-xs text-on-surface">
-                    {myCodeKey}
-                  </code>
+              <div className="space-y-2">
+                <div className="flex items-center justify-center gap-2">
+                  <input
+                    type="text"
+                    value={myCodeID}
+                    placeholder="Unlock vault to view Share ID"
+                    readOnly
+                    className={`flex-1 text-center font-mono text-xs border ${inputBorder} ${inputBg} px-3 py-2 rounded-lg ${textPrimary} ${placeholderText} outline-none ${focusBorder}`}
+                  />
                   <button
-                    onClick={handleCopy}
-                    className="rounded-lg p-1.5 text-primary transition hover:bg-surface-high"
+                    onClick={handleCopyShareId}
+                    disabled={!myCodeID}
+                    className={`px-3 py-2 rounded-lg border ${inputBorder} ${inputBg} ${textSecondary} ${hoverBg} transition-colors disabled:opacity-40 disabled:cursor-not-allowed`}
+                    aria-label="Copy Share ID"
                   >
-                    <IconCopy size={16} />
+                    <Copy className="h-4 w-4" />
                   </button>
                 </div>
+                {copied && <p className={`text-xs ${accent}`}>Copied to clipboard.</p>}
+                <p className={`text-xs ${textMuted}`}>
+                  {myCodeID ? "Your Share ID • Tap to copy" : "Identity locked • No Share ID active"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Scan QR Tab */}
+          {activeTab === "scan" && (
+            <div className="space-y-4">
+              {/* Segmented Switcher */}
+              <div className={`flex gap-1 rounded-lg border ${inputBorder} ${inputBg} p-1`}>
+                <button
+                  onClick={() => {
+                    setShowTestQR(false);
+                    stopCamera();
+                  }}
+                  className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                    !scanning && !showTestQR
+                      ? `${accentBg} ${accent}`
+                      : `${textMuted} ${isLight ? "hover:text-[#111827]" : "hover:text-gray-100"}`
+                  }`}
+                >
+                  <Upload className="h-4 w-4" />
+                  Upload Screenshot
+                </button>
+                <button
+                  onClick={() => {
+                    setShowTestQR(false);
+                    startCamera();
+                  }}
+                  className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                    scanning && !showTestQR
+                      ? `${accentBg} ${accent}`
+                      : `${textMuted} ${isLight ? "hover:text-[#111827]" : "hover:text-gray-100"}`
+                  }`}
+                >
+                  <Camera className="h-4 w-4" />
+                  Use Camera
+                </button>
+              </div>
+
+              {/* Upload Screenshot Panel */}
+              {!scanning && !showTestQR && (
+                <div className="space-y-4">
+                  <div
+                    className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-colors ${dropzoneBorder} ${dropzoneBg}`}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDragLeave={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer.files[0];
+                      if (file && file.type.startsWith("image/")) {
+                        handleFileUpload(file);
+                      }
+                    }}
+                  >
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleFileUpload(file);
+                      }}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      aria-label="Upload QR screenshot"
+                    />
+                    <ImageIcon className={`mx-auto h-12 w-12 ${textMuted}`} strokeWidth={1.5} aria-hidden="true" />
+                    <p className={`mt-2 ${textSecondary}`}>Drag & drop or click to upload</p>
+                    <p className={`text-xs ${textMuted}`}>PNG, JPG, WebP • Decoded on-device</p>
+                    {decoding && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/50 rounded-xl">
+                        <Loader2 className={`h-8 w-8 animate-spin ${accent}`} />
+                      </div>
+                    )}
+                  </div>
+
+                  {scannedShareId && (
+                    <div className={`space-y-3 rounded-lg border ${inputBorder} ${inputBg} p-4`}>
+                      <h4 className={`font-medium ${textPrimary}`}>Extracted Share ID</h4>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={scannedShareId}
+                          readOnly
+                          className={`flex-1 font-mono text-xs border ${inputBorder} ${modalBg} px-3 py-2 rounded ${textPrimary}`}
+                        />
+                        <button
+                          onClick={() => navigator.clipboard.writeText(scannedShareId)}
+                          className={`px-3 py-2 rounded border ${inputBorder} ${modalBg} ${textSecondary} ${hoverBg}`}
+                          aria-label="Copy extracted Share ID"
+                        >
+                          <Copy className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={scannedNickname}
+                        onChange={(e) => setScannedNickname(e.target.value)}
+                        placeholder="Nickname (required)"
+                        className={`w-full border ${inputBorder} ${modalBg} px-3 py-2 rounded ${textPrimary} ${placeholderText} outline-none ${focusBorder}`}
+                      />
+                      <button
+                        onClick={() => handleSaveContact(scannedShareId, scannedNickname)}
+                        disabled={!scannedNickname.trim() || saving}
+                        className={`w-full py-2 rounded-lg font-medium transition-colors ${
+                          scannedNickname.trim() && !saving
+                            ? accentSolid
+                            : disabledBtn
+                        }`}
+                      >
+                        {saving ? "Saving..." : "Save & Connect"}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
-              {copied && (
-                <p className="text-xs text-primary">Copied to clipboard.</p>
+
+              {/* Camera Panel */}
+              {scanning && !showTestQR && (
+                <div className="relative">
+                  <div className="aspect-video rounded-xl overflow-hidden bg-black">
+                    <video
+                      ref={videoRef}
+                      className="h-full w-full object-cover"
+                      playsInline
+                      muted
+                    />
+                    <canvas ref={canvasRef} className="absolute inset-0 h-full w-full opacity-0" />
+                    {/* Viewfinder Guides */}
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                      <div className="relative h-[60%] w-[60%] max-w-[200px] max-h-[200px]">
+                        <div className={`absolute inset-0 border-2 ${isLight ? "border-[#0F766E]/50" : "border-[#10B981]/50"} rounded-lg`} />
+                        {/* Corner brackets */}
+                        {["tl", "tr", "bl", "br"].map((corner) => (
+                          <div
+                            key={corner}
+                            className={`absolute h-6 w-6 border-2 ${accentBorder} ${
+                              corner.startsWith("t") ? "top-0" : "bottom-0"
+                            } ${corner.endsWith("l") ? "left-0" : "right-0"} ${
+                              corner === "tl" ? "rounded-tl-lg" : ""
+                            } ${corner === "tr" ? "rounded-tr-lg" : ""} ${
+                              corner === "bl" ? "rounded-bl-lg" : ""
+                            } ${corner === "br" ? "rounded-br-lg" : ""}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  {cameraError && (
+                    <div className="mt-3 p-3 rounded-lg bg-red-500/20 border border-red-500/30 text-red-400 text-sm">
+                      <AlertTriangle className="inline h-4 w-4 mr-1" />
+                      {cameraError}
+                    </div>
+                  )}
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      onClick={stopCamera}
+                      className={`flex-1 py-2 rounded-lg border ${inputBorder} ${inputBg} font-medium ${textPrimary} ${hoverBg}`}
+                    >
+                      Stop Scanning
+                    </button>
+                    <button
+                      onClick={() => setShowTestQR(true)}
+                      className={`flex-1 py-2 rounded-lg border ${inputBorder} ${inputBg} font-medium ${textPrimary} ${hoverBg}`}
+                    >
+                      Test Sample QR
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Test QR Panel */}
+              {showTestQR && (
+                <div className="space-y-4 text-center">
+                  <p className={textSecondary}>Scan this test QR to verify the scanner works</p>
+                  <div
+                    className={`mx-auto flex h-64 w-64 items-center justify-center rounded-2xl border ${inputBorder} bg-[#0A0D14] p-3`}
+                  >
+                    <BoxQRCode payload="uqz1test123456789" size={232} />
+                  </div>
+                  <p className={`text-xs ${textMuted}`}>Contains: <span className="font-mono">uqz1test123456789</span></p>
+                  <button
+                    onClick={() => setShowTestQR(false)}
+                    className={`px-4 py-2 rounded-lg border ${inputBorder} ${inputBg} font-medium ${textPrimary} ${hoverBg}`}
+                  >
+                    Back to Scanner
+                  </button>
+                </div>
               )}
             </div>
           )}
 
-          {tab === "add" && (
-            <div className="flex flex-col gap-4">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-on-surface-variant">
-                  Contact Public Key (Base64)
-                </span>
-                <div className="flex gap-2">
-                  <input
-                    value={hexKey}
-                    onChange={(e) => setHexKey(e.target.value)}
-                    placeholder="64-char hex key"
-                    className="flex-1 rounded-xl border border-hairline bg-surface-container px-3 py-2.5 font-mono text-sm text-on-surface outline-none focus:border-primary"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => alert("QR scanning would open the device camera here.")}
-                    className="rounded-xl border border-hairline bg-surface-container px-3 py-2.5 text-on-surface-variant transition hover:border-primary hover:text-primary"
-                    title="Scan QR Code"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="18"
-                      height="18"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <rect x="3" y="3" width="7" height="7" rx="1" />
-                      <rect x="14" y="3" width="7" height="7" rx="1" />
-                      <rect x="3" y="14" width="7" height="7" rx="1" />
-                      <path d="M21 14v3a2 2 0 0 1-2 2h-3" />
-                      <path d="M14 21h-3a2 2 0 0 1-2-2v-3" />
-                    </svg>
-                  </button>
-                </div>
-              </label>
-
-              <label className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-on-surface-variant">
-                  Nickname
-                </span>
+          {/* Add Contact Tab */}
+          {activeTab === "add" && (
+            <div className="space-y-4">
+              <p className={textSecondary}>Enter their Share ID or Public Key to connect</p>
+              <div className="space-y-3">
                 <input
-                  value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
-                  placeholder="How you know them"
-                  className="w-full rounded-xl border border-hairline bg-surface-container px-3 py-2.5 text-sm text-on-surface outline-none focus:border-primary"
+                  type="text"
+                  value={manualShareId}
+                  onChange={(e) => setManualShareId(e.target.value)}
+                  placeholder="uqz1... or Ed25519 Public Key"
+                  className={`w-full border ${inputBorder} ${inputBg} px-3 py-2 rounded-lg font-mono text-xs ${textPrimary} ${placeholderText} outline-none ${focusBorder}`}
+                  autoFocus
                 />
-              </label>
-
-              {error && <p className="text-xs text-error">{error}</p>}
-
-              <button
-                onClick={handleSaveContact}
-                disabled={saving}
-                className="w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-on-primary transition hover:bg-primary/90 disabled:opacity-60"
-              >
-                {saving ? "Saving..." : "Save Contact"}
-              </button>
+                <input
+                  type="text"
+                  value={manualNickname}
+                  onChange={(e) => setManualNickname(e.target.value)}
+                  placeholder="Nickname"
+                  className={`w-full border ${inputBorder} ${inputBg} px-3 py-2 rounded-lg text-sm ${textPrimary} ${placeholderText} outline-none ${focusBorder}`}
+                />
+                <button
+                  onClick={() => handleSaveContact(manualShareId, manualNickname)}
+                  disabled={!manualShareId.trim() || !manualNickname.trim() || saving}
+                  className={`w-full py-2 rounded-lg font-medium transition-colors ${
+                    manualShareId.trim() && manualNickname.trim() && !saving
+                      ? accentSolid
+                      : disabledBtn
+                  }`}
+                >
+                  {saving ? "Saving..." : "Save Contact"}
+                </button>
+              </div>
+              {error && <p className="text-sm text-red-400">{error}</p>}
+              <div className={`pt-4 border-t ${modalBorder} space-y-2 text-xs ${textMuted}`}>
+                <p>• Share IDs start with <code className="font-mono">uqz1</code></p>
+                <p>• Public Keys are 44-char base64 (Ed25519)</p>
+                <p>• All connections are E2EE • 0 bytes stored on server</p>
+              </div>
             </div>
           )}
         </div>

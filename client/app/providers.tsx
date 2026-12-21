@@ -1,44 +1,46 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useVaultStore } from "../store/useVaultStore";
-import { useChatStore } from "../store/useChatStore";
+import React, { useEffect } from "react";
+import { ThemeProvider } from "../components/providers/ThemeProvider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
- const [isReady, setIsReady] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
+      return;
+    }
 
- return (
- <VaultInitializer onReady={() => setIsReady(true)}>
- {isReady ? children : <LoadingShell />}
- </VaultInitializer>
- );
+    const isLocalhost =
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1";
+
+    if (process.env.NODE_ENV !== "production" || isLocalhost) {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const registration of registrations) {
+          void registration.unregister();
+        }
+      });
+      if ("caches" in window) {
+        caches.keys().then((keys) => {
+          for (const key of keys) {
+            void caches.delete(key);
+          }
+        });
+      }
+      return;
+    }
+
+    void navigator.serviceWorker
+      .register("/sw.js", { scope: "/" })
+      .catch(() => {
+        // A failed registration must not break the app; the next load retries.
+      });
+  }, []);
+
+  return (
+    <ThemeProvider>
+      {children}
+    </ThemeProvider>
+  );
 }
 
-function VaultInitializer({
- onReady,
- children,
-}: {
- onReady: () => void;
- children: React.ReactNode;
-}) {
- const initializeVault = useVaultStore((s) => s.initializeVault);
-
- useEffect(() => {
-   initializeVault().then(onReady).catch(() => onReady());
- }, [initializeVault, onReady]);
-
- return <>{children}</>;
-}
-
-function LoadingShell() {
- return (
- <div className="flex h-screen w-full items-center justify-center bg-surface">
- <div className="bg-surface-container border border-hairline flex flex-col items-center gap-3 px-8 py-6">
- <div className="h-2 w-2 rounded-full bg-primary " />
- <p className="font-mono text-xs uppercase tracking-widest text-on-surface-variant">
- Initializing vault
- </p>
- </div>
- </div>
- );
-}
+export default Providers;

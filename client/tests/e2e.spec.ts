@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 const BASE = process.env.BASE_URL || 'https://uqzera.vercel.app';
 
-test.describe('Cloak E2E', () => {
+test.describe('UQZERA E2E', () => {
   test.beforeEach(async ({ page }) => {
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -26,7 +26,6 @@ test.describe('Cloak E2E', () => {
     const pages = [
       '/chats',
       '/chats/channels',
-      '/chats/settings',
       '/settings',
       '/legal/privacy',
       '/legal/terms',

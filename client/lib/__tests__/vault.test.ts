@@ -91,6 +91,7 @@ describe("vault key wrapping", () => {
     for (let i = 0; i < key.length; i += 1) key[i] = (i * 7 + 3) & 0xff;
 
     const envelope = await wrapVaultKey(key);
+    expect(envelope.aad).toBe("vault/wrapper/v1");
 
     // The IV snapshot must NOT be all-zero bytes — the original bug encoded
     // the buffer after zeroing it, producing an all-zero IV that could never
@@ -103,7 +104,7 @@ describe("vault key wrapping", () => {
     expect([...unwrapped]).toEqual([...key]);
   });
 
-  it("rejects a tampered wrapped envelope", async () => {
+  it("rejects a tampered wrapped envelope or AAD tag", async () => {
     const key = new Uint8Array(32).fill(9);
     const envelope = await wrapVaultKey(key);
 
@@ -117,5 +118,39 @@ describe("vault key wrapping", () => {
     };
 
     await expect(unwrapVaultKey(tampered)).rejects.toBeDefined();
+    await expect(
+      unwrapVaultKey({
+        ...envelope,
+        aad: "vault/wrapper/wrong" as typeof envelope.aad,
+      }),
+    ).rejects.toBeDefined();
+  });
+
+  it("unwraps a legacy envelope written without AAD", async () => {
+    const key = new Uint8Array(32).fill(5);
+    const modern = await wrapVaultKey(key);
+    // Re-wrap without AAD by temporarily decrypting via a legacy CryptoKey from the same fake IDB.
+    const openReq = indexedDB.open("cloak-vault-wrapper", 1);
+    const wrapper = await new Promise<CryptoKey>((resolve, reject) => {
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const getReq = db.transaction("keys", "readonly").objectStore("keys").get("vault-wrapper");
+        getReq.onsuccess = () => resolve(getReq.result as CryptoKey);
+        getReq.onerror = () => reject(getReq.error);
+      };
+      openReq.onerror = () => reject(openReq.error);
+    });
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const legacyCt = new Uint8Array(
+      await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrapper, key),
+    );
+    const legacyEnvelope = {
+      version: 1 as const,
+      iv: btoa(String.fromCharCode(...iv)),
+      ciphertext: btoa(String.fromCharCode(...legacyCt)),
+    };
+
+    expect(modern.aad).toBe("vault/wrapper/v1");
+    expect([...(await unwrapVaultKey(legacyEnvelope))]).toEqual([...key]);
   });
 });

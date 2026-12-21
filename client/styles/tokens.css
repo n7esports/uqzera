@@ -1,45 +1,59 @@
 :root {
-  /* UQZERA Brand */
-  --accent-emerald: #10B981;
+  /* Pure Obsidian & Emerald design system */
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), 'JetBrains Mono', ui-monospace, monospace;
+
+  --bg-frame: #080C14;
+  --bg-rail: #080C14;
+  --bg-app: #0A0D14;
+  --bg-sidebar: #0A0D14;
+  --sidebar-bg: #0A0D14;
+  --sidebar-blur: none;
+  --bg-panel: #121824;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-selected: rgba(16, 185, 129, 0.12);
+  --accent: #10B981;
   --accent-hover: #059669;
+  --accent-teal: #0F766E;
+  --bubble-out: rgba(15, 118, 110, 0.20);
+  --bubble-in: #121824;
+  --text-primary: #F3F4F6;
+  --text-secondary: #9CA3AF;
+  --border: rgba(255, 255, 255, 0.08);
+  --danger: #EF4444;
+  --warning: #F59E0B;
+
+  /* Backward-compatible existing tokens */
+  --accent-emerald: var(--accent);
   --accent-soft: #34D399;
-  --accent-subtle: rgba(16, 185, 129, 0.10);
+  --accent-subtle: rgba(16, 185, 129, 0.12);
 
-  /* Backgrounds */
-  --bg-base: #0F131C;
-  --bg-panel: #181C24;
-  --bg-card: #1C2028;
-  --bg-elevated: #222833;
-  --bg-input: #141922;
-  --bg-hover: #252C36;
+  --bg-base: var(--bg-app);
+  --bg-card: var(--bg-panel);
+  --bg-elevated: var(--bg-panel);
+  --bg-input: var(--bg-panel);
 
-  /* Text */
-  --text-primary: #E5E7EB;
-  --text-secondary: #A7B0BC;
-  --text-muted: #737E8C;
-  --text-disabled: #505967;
-  --text-inverse: #0F131C;
+  --text-muted: #6B7280;
+  --text-disabled: #4B5563;
+  --text-inverse: #080C14;
 
-  /* Borders */
-  --border-subtle: #252C36;
-  --border-default: #303946;
-  --border-strong: #465160;
-  --border-separator: #202630;
+  --border-subtle: var(--border);
+  --border-default: var(--border);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-separator: rgba(255, 255, 255, 0.08);
 
-  /* Status */
-  --status-success: #10B981;
-  --status-warning: #F59E0B;
-  --status-danger: #EF6464;
-  --status-info: #60A5FA;
+  --status-success: var(--accent);
+  --status-warning: var(--warning);
+  --status-danger: var(--danger);
+  --status-info: var(--accent-teal);
 
-  /* Chat */
-  --chat-sent: #123B31;
-  --chat-received: #1C2028;
+  --chat-sent: var(--bubble-out);
+  --chat-received: var(--bubble-in);
 
   /* Shape */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
   --radius-xl: 18px;
 
   /* Space */
@@ -49,8 +63,14 @@
   --space-lg: 16px;
   --space-xl: 24px;
 
-  /* Effects */
-  --shadow-panel: 0 8px 32px 0 rgba(0, 0, 0, 0.60);
+  /* Surface depth (pure obsidian, no blur/glow) */
+  --shadow-panel: 0 8px 24px 0 rgba(0, 0, 0, 0.45);
   --inner-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+  --glass-bg: #121824;
+  --glass-bg-strong: #121824;
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-highlight: rgba(255, 255, 255, 0.02);
+  --glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.40);
+  --glass-blur: none;
   --hairline: rgba(255, 255, 255, 0.08);
 }

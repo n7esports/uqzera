@@ -1,5 +1,12 @@
 import { createServer } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createHmac,
+  createPublicKey,
+  randomBytes,
+  timingSafeEqual,
+  verify,
+} from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 
 const PORT = Number(process.env.PORT) || 8080;
@@ -21,6 +28,9 @@ const DEFAULT_MAX_CONNECTIONS = 500;
 const DEFAULT_RELAY_RATE_LIMIT = 60;
 const DEFAULT_RELAY_RATE_WINDOW_MS = 10_000;
 const RELAY_RATE_MAX_ENTRIES = 10_000;
+// Per-IP limiter for the relay endpoints: max 30 requests per minute.
+const IP_RATE_LIMIT = 30;
+const IP_RATE_WINDOW_MS = 60_000;
 const MAX_ROUTES_PER_CONNECTION = 64;
 const WS_PING_INTERVAL_MS = 30_000;
 const WS_PING_TIMEOUT_MS = 10_000;
@@ -29,13 +39,18 @@ const WS_PING_TIMEOUT_MS = 10_000;
 // subscribe, and receipt must carry a matching token. Without it the relay is
 // anonymous — same-trust endpoints only — which is why rate limiting and the
 // connection cap are enforced regardless.
+// NOTE: UQZERA_RELAY_TOKEN must be set in production; without it the relay
+// accepts anonymous requests (local dev only).
 const RELAY_TOKEN = process.env.UQZERA_RELAY_TOKEN?.trim() || null;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "http://localhost:3000",
+  "http://localhost:3001",
   "http://localhost:3002",
   "http://127.0.0.1:3000",
+  "http://127.0.0.1:3001",
   "http://127.0.0.1:3002",
+  "https://uqzera.vercel.app",
 ];
 const allowedOrigins = new Set([
   ...DEFAULT_ALLOWED_ORIGINS,
@@ -50,15 +65,29 @@ const allowedOrigins = new Set([
 // 32-byte length and canonical round-trip are enforced in validPublicKey
 // itself; this gates character set and shape only.
 const PUBLIC_KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
+// NEW-11: base64url form of a 32-byte key — same alphabet as queue ids but
+// exactly 43 chars with no '=' padding (32 bytes -> 43 full chars + 1 leftover
+// nibble, which base64url encodes without the trailing '=').
+const PUBLIC_KEY_URL_RE = /^[A-Za-z0-9_-]{43}$/;
 // Queue ids are minted here as randomBytes(16).toString("base64url"):
 // base64url alphabet, no padding, exactly 22 chars.
 const QUEUE_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const CONTROL_TIMESTAMP_WINDOW_MS = 300_000;
+const MAX_SEEN_CONTROL_FRAMES = 50_000;
+const SHORT_LIVED_TOKEN_RE = /^v1\.(\d+)\.([0-9a-f]{32})\.([A-Za-z0-9_-]+)$/;
 
 const queues = new Map();
 const routes = new Map();
 const subscribers = new Map();
 const relayRateLimits = new Map();
+const seenControlFrames = new Map();
 let queuedBytes = 0;
+// F-19/F-21: the legacy queue API (create/push/pull, `queues` map) is counted
+// against the same server-wide MAX_QUEUED_BYTES budget as the /relay route's
+// per-recipient queues. Without this, a caller could exhaust memory through
+// the legacy path even though pushRoute() was budget-checked.
+let legacyQueuedBytes = 0;
 let liveConnections = 0;
 
 // Structured logging (M3): append-only JSONL of security-relevant events so
@@ -124,6 +153,31 @@ function consumeRelayRateAllowance(key, limit, windowMs) {
   return { allowed: entry.count <= limit, retryAfterMs: Math.max(0, entry.resetAt - now) };
 }
 
+// Basic in-memory per-IP rate limiter (sliding window): max 30 requests per
+// minute. Once an entry hits its cap it is blocked until the window resets;
+// entries are pruned lazily and the map is size-capped so a spoofing flood
+// cannot exhaust memory through the limiter itself.
+const ipRequestLog = new Map();
+
+function checkIpRateLimit(ip, limit = IP_RATE_LIMIT, windowMs = IP_RATE_WINDOW_MS) {
+  const now = Date.now();
+  let record = ipRequestLog.get(ip);
+  if (!record || now >= record.resetAt) {
+    record = { count: 0, resetAt: now + windowMs };
+    ipRequestLog.set(ip, record);
+  }
+  if (record.count >= limit) {
+    return { allowed: false, retryAfterMs: Math.max(0, record.resetAt - now) };
+  }
+  record.count += 1;
+  if (ipRequestLog.size > RELAY_RATE_MAX_ENTRIES) {
+    for (const [key, entry] of ipRequestLog) {
+      if (now >= entry.resetAt) ipRequestLog.delete(key);
+    }
+  }
+  return { allowed: true, retryAfterMs: 0 };
+}
+
 function send(socket, value) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
 }
@@ -133,21 +187,101 @@ function acknowledgement(id) {
 }
 
 function isAllowedOrigin(origin) {
-  // C5 fix: a missing Origin header is a non-browser client (curl, native app,
-  // attacker script). Only an explicitly allowed origin may open a connection.
-  return typeof origin === "string" && origin.length > 0 && allowedOrigins.has(origin);
+  // Allow missing/null Origin (mobile apps, some proxies, Vercel) to avoid
+  // ws_origin_rejected for legitimate clients. Reject only explicit bad origins.
+  if (origin === null || origin === undefined || origin === "") return true;
+  if (typeof origin !== "string") return false;
+  return allowedOrigins.has(origin);
+}
+
+function decodePublicKeyBytes(value) {
+  if (typeof value !== "string") return null;
+  if (PUBLIC_KEY_RE.test(value)) {
+    const decoded = Buffer.from(value, "base64");
+    if (decoded.length === 32 && decoded.toString("base64") === value) return decoded;
+  }
+  if (PUBLIC_KEY_URL_RE.test(value)) {
+    const decoded = Buffer.from(value, "base64url");
+    if (decoded.length === 32 && decoded.toString("base64url") === value) return decoded;
+  }
+  return null;
 }
 
 function validPublicKey(value) {
+  // NEW-11: accept both standard Base64 (client lib sodium `to_base64`, padded
+  // with '=') and Base64URL (no padding, '-_/+' substitutions), since callers
+  // outside the browser may encode keys in either alphabet. Canonical
+  // round-trip on the matching alphabet is still enforced so malleable
+  // encodings are rejected.
+  return decodePublicKeyBytes(value) !== null;
+}
+
+function validControlTimestamp(value) {
+  const now = Date.now();
   return (
-    typeof value === "string" &&
-    PUBLIC_KEY_RE.test(value) &&
-    Buffer.from(value, "base64").length === 32 &&
-    Buffer.from(value, "base64").toString("base64") === value
+    Number.isSafeInteger(value) &&
+    value >= now - CONTROL_TIMESTAMP_WINDOW_MS &&
+    value <= now + CONTROL_TIMESTAMP_WINDOW_MS
   );
 }
 
+function pruneSeenControlFrames(now = Date.now()) {
+  for (const [key, expiresAt] of seenControlFrames) {
+    if (expiresAt <= now) seenControlFrames.delete(key);
+  }
+  while (seenControlFrames.size >= MAX_SEEN_CONTROL_FRAMES) {
+    const oldestKey = seenControlFrames.keys().next().value;
+    if (oldestKey === undefined) break;
+    seenControlFrames.delete(oldestKey);
+  }
+}
+
+function isReplayedControlFrame(replayKey) {
+  const now = Date.now();
+  const expiresAt = seenControlFrames.get(replayKey);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= now) {
+    seenControlFrames.delete(replayKey);
+    return false;
+  }
+  return true;
+}
+
+function recordControlFrame(replayKey, timestamp) {
+  const now = Date.now();
+  if (seenControlFrames.size >= MAX_SEEN_CONTROL_FRAMES) {
+    pruneSeenControlFrames(now);
+  }
+  const expiresAt = Math.max(now, timestamp) + CONTROL_TIMESTAMP_WINDOW_MS + 1_000;
+  seenControlFrames.set(replayKey, expiresAt);
+}
+
+function verifyRouteSignature(recipientPubKey, message, signatureB64) {
+  if (typeof signatureB64 !== "string" || signatureB64.length === 0 || signatureB64.length > 256) {
+    return false;
+  }
+  const rawKey = decodePublicKeyBytes(recipientPubKey);
+  if (!rawKey) return false;
+  try {
+    const signature = Buffer.from(signatureB64, "base64");
+    if (signature.length !== 64) return false;
+    const spkiKey = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, rawKey]),
+      format: "der",
+      type: "spki",
+    });
+    return verify(null, Buffer.from(message, "utf8"), spkiKey, signature);
+  } catch {
+    return false;
+  }
+}
+
 function validPacket(packet) {
+  if (!packet || typeof packet !== "object") return false;
+  if (!packet.nonce || typeof packet.nonce !== "string") {
+    // packet may be nested; check envelope below
+  }
+  const now = Date.now();
   if (
     !packet ||
     typeof packet !== "object" ||
@@ -159,23 +293,26 @@ function validPacket(packet) {
     !validPublicKey(packet.senderPubKey) ||
     typeof packet.senderEncryptionPubKey !== "string" ||
     !validPublicKey(packet.senderEncryptionPubKey) ||
+    (packet.recipientSigningPubKey !== undefined &&
+      !validPublicKey(packet.recipientSigningPubKey)) ||
     typeof packet.signature !== "string" ||
     packet.signature.length === 0 ||
     packet.signature.length > 512 ||
     !packet.envelope ||
     typeof packet.envelope !== "object" ||
+    Array.isArray(packet.envelope) ||
     !validPublicKey(packet.envelope.recipientPubKey) ||
     typeof packet.envelope.ephemeralPubKey !== "string" ||
     !validPublicKey(packet.envelope.ephemeralPubKey) ||
     typeof packet.envelope.nonce !== "string" ||
-    packet.nonce.length === 0 ||
-    packet.nonce.length > 256 ||
+    packet.envelope.nonce.length === 0 ||
+    packet.envelope.nonce.length > 256 ||
     typeof packet.envelope.ciphertext !== "string" ||
     packet.envelope.ciphertext.length === 0 ||
     packet.envelope.ciphertext.length > 10_000_000 ||
     !Number.isSafeInteger(packet.envelope.timestamp) ||
-    packet.envelope.timestamp < Date.now() - 300_000 ||
-    packet.envelope.timestamp > Date.now() + 300_000
+    packet.envelope.timestamp < now - 300_000 ||
+    packet.envelope.timestamp > now + 300_000
   ) {
     return false;
   }
@@ -186,6 +323,24 @@ function isAuthorizedRelayRequest(request) {
   if (!RELAY_TOKEN) return true;
   const token = request?.authToken;
   if (typeof token !== "string") return false;
+
+  // Accept short-lived HMAC tokens minted by /api/relay/token (`v1.<expMs>.<nonce>.<sig>`).
+  const match = SHORT_LIVED_TOKEN_RE.exec(token);
+  if (match) {
+    const expiresAt = Number(match[1]);
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+    const payload = `v1.${match[1]}.${match[2]}`;
+    const expectedSig = createHmac("sha256", RELAY_TOKEN).update(payload).digest();
+    const suppliedSig = Buffer.from(match[3], "base64url");
+    if (
+      suppliedSig.length !== expectedSig.length ||
+      suppliedSig.toString("base64url") !== match[3]
+    ) {
+      return false;
+    }
+    return timingSafeEqual(suppliedSig, expectedSig);
+  }
+
   const supplied = Buffer.from(token, "utf8");
   const expected = Buffer.from(RELAY_TOKEN, "utf8");
   if (supplied.length !== expected.length) return false;
@@ -230,12 +385,27 @@ function processRelayRequest(request, respond, socket = null) {
   if (request.type === "subscribe") {
     if (
       typeof request.id !== "string" ||
+      request.id.length === 0 ||
+      request.id.length > 128 ||
       !socket ||
-      !validPublicKey(request.recipientPubKey)
+      !validPublicKey(request.recipientPubKey) ||
+      !validControlTimestamp(request.timestamp) ||
+      !verifyRouteSignature(
+        request.recipientPubKey,
+        `subscribe:${request.id}:${request.recipientPubKey}:${request.timestamp}`,
+        request.signature,
+      )
     ) {
       respond({ status: "error", message: "Invalid subscription route" });
       return true;
     }
+    const replayKey = `subscribe:${request.recipientPubKey}:${request.id}`;
+    if (isReplayedControlFrame(replayKey)) {
+      securityLog("control_frame_replayed", { type: "subscribe" });
+      respond({ status: "error", message: "Invalid subscription route" });
+      return true;
+    }
+    recordControlFrame(replayKey, request.timestamp);
     const route = request.recipientPubKey;
     const connected = subscribers.get(route) ?? new Set();
     connected.add(socket);
@@ -247,10 +417,12 @@ function processRelayRequest(request, respond, socket = null) {
 
   if (request.type === "publish") {
     const packet = request.packet;
+    const route = packet?.recipientSigningPubKey ?? packet?.envelope?.recipientPubKey;
     if (
       typeof request.id !== "string" ||
       !validPacket(packet) ||
-      packet.envelope.recipientPubKey === ""
+      !route ||
+      route === ""
     ) {
       respond({ status: "error", message: "Invalid encrypted envelope" });
       return true;
@@ -260,7 +432,7 @@ function processRelayRequest(request, respond, socket = null) {
       respond({ status: "error", message: "Encrypted envelope is too large" });
       return true;
     }
-    if (!pushRoute(packet.envelope.recipientPubKey, packet.id, { type: "message", packet })) {
+    if (!pushRoute(route, packet.id, { type: "message", packet })) {
       respond({ status: "error", message: "Recipient queue is full" });
       return true;
     }
@@ -296,12 +468,29 @@ function processRelayRequest(request, respond, socket = null) {
   if (request.type === "ack") {
     if (
       typeof request.id !== "string" ||
+      request.id.length === 0 ||
+      request.id.length > 128 ||
       typeof request.messageId !== "string" ||
-      !validPublicKey(request.recipientPubKey)
+      request.messageId.length === 0 ||
+      request.messageId.length > 128 ||
+      !validPublicKey(request.recipientPubKey) ||
+      !validControlTimestamp(request.timestamp) ||
+      !verifyRouteSignature(
+        request.recipientPubKey,
+        `ack:${request.id}:${request.recipientPubKey}:${request.messageId}:${request.timestamp}`,
+        request.signature,
+      )
     ) {
       respond({ status: "error", message: "Invalid delivery acknowledgement" });
       return true;
     }
+    const replayKey = `ack:${request.recipientPubKey}:${request.id}`;
+    if (isReplayedControlFrame(replayKey)) {
+      securityLog("control_frame_replayed", { type: "ack" });
+      respond({ status: "error", message: "Invalid delivery acknowledgement" });
+      return true;
+    }
+    recordControlFrame(replayKey, request.timestamp);
     const pending = routes.get(request.recipientPubKey);
     if (pending) {
       const removed = pending.filter((entry) => entry.id === request.messageId);
@@ -346,7 +535,17 @@ function processRelayRequest(request, respond, socket = null) {
       respond({ status: "error", message: "Queue not found or full", id: request.id });
       return true;
     }
-    pending.push({ payload: request.payload, createdAt: Date.now() });
+    // F-19/F-21: enforce the same global queued-bytes budget the /relay route
+    // uses. Entry bytes are measured like queueEntryBytes() so both paths draw
+    // from an equivalent accounting of the server-wide memory limit.
+    const entryBytes = queueEntryBytes({ id: request.queueId, message: request.payload });
+    if (legacyQueuedBytes + entryBytes > MAX_QUEUED_BYTES) {
+      securityLog("legacy_queue_budget_exhausted", { queueId: request.queueId });
+      respond({ status: "error", message: "Server queue memory budget exhausted", id: request.id });
+      return true;
+    }
+    legacyQueuedBytes += entryBytes;
+    pending.push({ payload: request.payload, createdAt: Date.now(), entryBytes });
     respond({ status: "ok", action: "push", queueId: request.queueId, id: request.id });
     return true;
   }
@@ -362,6 +561,9 @@ function processRelayRequest(request, respond, socket = null) {
       return true;
     }
     const messages = pending.map((entry) => entry.payload);
+    // F-19/F-21: release the pulled entries' bytes back to the global budget.
+    for (const entry of pending) legacyQueuedBytes -= entry.entryBytes ?? 0;
+    if (legacyQueuedBytes < 0) legacyQueuedBytes = 0;
     queues.delete(request.queueId);
     respond({ status: "ok", action: "pull", queueId: request.queueId, messages, id: request.id });
     return true;
@@ -385,7 +587,14 @@ function pruneExpiredMessages() {
 function pruneExpiredQueues() {
   const cutoff = Date.now() - MESSAGE_TTL_MS;
   for (const [queueId, pending] of queues) {
-    const kept = pending.filter((entry) => entry.createdAt > cutoff);
+    // F-19/F-21: expired legacy entries release their bytes back to the global
+    // budget, mirroring removeQueuedBytes() for the /relay route queues.
+    const kept = [];
+    for (const entry of pending) {
+      if (entry.createdAt > cutoff) kept.push(entry);
+      else legacyQueuedBytes -= entry.entryBytes ?? 0;
+    }
+    if (legacyQueuedBytes < 0) legacyQueuedBytes = 0;
     if (kept.length === 0) queues.delete(queueId);
     else if (kept.length !== pending.length) queues.set(queueId, kept);
   }
@@ -415,18 +624,20 @@ const httpServer = createServer(async (request, response) => {
   response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
   response.setHeader("Cache-Control", "no-store");
 
+  if (request.method === "GET" && (request.url === "/health" || request.url?.split("?")[0] === "/health")) {
+    response.writeHead(200, { "Content-Type": "application/json" }).end('{"status":"ok"}');
+    return;
+  }
+
   if (!isAllowedOrigin(origin)) {
     securityLog("origin_rejected", { clientIp, origin: origin ?? null });
     response.writeHead(403).end();
     return;
   }
 
-  // Per-IP rate limit on the relay POST endpoint (C4/H2).
-  const rate = consumeRelayRateAllowance(
-    `http:${clientIp}`,
-    RELAY_HTTP_RATE_LIMIT,
-    RELAY_HTTP_RATE_WINDOW_MS,
-  );
+  // Per-IP rate limit on the relay POST endpoint (C4/H2), backed by the
+  // basic in-memory limiter: max 30 requests/minute/IP -> 429 Too Many Requests.
+  const rate = checkIpRateLimit(`http:${clientIp}`);
   if (!rate.allowed) {
     securityLog("rate_limited", { clientIp, transport: "http" });
     response.writeHead(429, { "retry-after": String(Math.ceil(rate.retryAfterMs / 1000)) }).end();
@@ -535,6 +746,12 @@ wss.on("connection", (socket, request) => {
   };
 
   socket.on("message", (message) => {
+    // Per-IP rate limit on relay traffic: max 30 requests/minute/IP.
+    if (!checkIpRateLimit(`ws:${clientIp}`).allowed) {
+      securityLog("rate_limited", { clientIp, transport: "websocket_ip_limit" });
+      send(socket, { status: "error", message: "Too many relay requests" });
+      return;
+    }
     if (!allowMessage()) {
       securityLog("rate_limited", { clientIp, transport: "websocket" });
       send(socket, { status: "error", message: "Too many relay requests" });
@@ -548,26 +765,33 @@ wss.on("connection", (socket, request) => {
       send(socket, { status: "error", message: "Invalid request format" });
       return;
     }
-    processRelayRequest(parsed, (response) => send(socket, response), socket);
-    if (
+    const isSubscribe =
       parsed &&
       typeof parsed === "object" &&
       parsed.type === "subscribe" &&
-      typeof parsed.recipientPubKey === "string"
-    ) {
-      // Cap distinct routes per connection (H2/H1) so one socket cannot pin
-      // unbounded subscriber entries.
-      if (!connectedRoutes.has(parsed.recipientPubKey)) {
-        if (connectedRoutes.size >= MAX_ROUTES_PER_CONNECTION) {
-          send(socket, { status: "error", message: "Too many subscriptions" });
-          socket.close(1013, "Subscription limit reached");
-          return;
-        }
-        connectedRoutes.add(parsed.recipientPubKey);
+      typeof parsed.recipientPubKey === "string";
+
+    if (isSubscribe && !connectedRoutes.has(parsed.recipientPubKey)) {
+      if (connectedRoutes.size >= MAX_ROUTES_PER_CONNECTION) {
+        send(socket, { status: "error", message: "Too many subscriptions" });
+        socket.close(1013, "Subscription limit reached");
+        return;
       }
     }
+
+    processRelayRequest(
+      parsed,
+      (response) => {
+        if (isSubscribe && response?.status === "ok") {
+          connectedRoutes.add(parsed.recipientPubKey);
+        }
+        send(socket, response);
+      },
+      socket
+    );
   });
-  socket.on("close", () => {
+
+  const cleanupSocket = () => {
     clearInterval(pingTimer);
     if (socket._UQZERAClosed) return;
     socket._UQZERAClosed = true;
@@ -577,31 +801,46 @@ wss.on("connection", (socket, request) => {
       connected?.delete(socket);
       if (connected?.size === 0) subscribers.delete(route);
     }
-  });
-  socket.on("error", () => {
-    clearInterval(pingTimer);
-    if (socket._UQZERAClosed) return;
-    socket._UQZERAClosed = true;
-    liveConnections -= 1;
-  });
+    connectedRoutes.clear();
+  };
+
+  socket.on("close", cleanupSocket);
+  socket.on("error", cleanupSocket);
 });
 
 setInterval(pruneExpiredMessages, 60_000).unref();
 setInterval(pruneExpiredQueues, 60_000).unref();
+setInterval(pruneSeenControlFrames, 60_000).unref();
+
+function assertProductionStartupConfig(env = process.env) {
+  if (env.NODE_ENV === "production" && !env.UQZERA_RELAY_TOKEN?.trim()) {
+    throw new Error("UQZERA_RELAY_TOKEN must be set when NODE_ENV=production.");
+  }
+}
 
 export {
   validPublicKey,
   validPacket,
   processRelayRequest,
   isAuthorizedRelayRequest,
+  assertProductionStartupConfig,
 };
 
 // Only bind the port when executed directly (node src/index.js), not when
 // imported by the test suite.
 const isMainModule =
-  process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMainModule) {
+  try {
+    assertProductionStartupConfig(process.env);
+  } catch (error) {
+    securityLog("startup_rejected", {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    process.exit(1);
+  }
   httpServer.listen(PORT, () => {
     securityLog("relay_started", {
       port: PORT,

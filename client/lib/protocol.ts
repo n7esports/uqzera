@@ -51,9 +51,9 @@ export function isValidReplyRef(
 export const MAX_ATTACHMENT_BYTES = 700 * 1024;
 
 const ATTACHMENT_DATA_URL = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,[A-Za-z0-9+/]+={0,2}$/i;
-const INLINE_IMAGE_MIME_RE = /^image\/(?:png|jpeg|webp|gif|svg\+xml)$/i;
+const INLINE_IMAGE_MIME_RE = /^image\/(?:png|jpeg|webp|gif)$/i;
 const INLINE_IMAGE_DATA_URL =
-  /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/i;
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
 
 export function isDataUrl(url: string): boolean {
   return INLINE_IMAGE_DATA_URL.test(url);
@@ -130,6 +130,7 @@ export interface SignedEnvelope {
   id: string;
   senderPubKey: string;
   senderEncryptionPubKey: string;
+  recipientSigningPubKey?: string;
   signature: string;
   envelope: Envelope;
 }
@@ -163,9 +164,12 @@ export function isEphemeralExpired(
   return (
     ephemeralTimer !== undefined &&
     Number.isSafeInteger(timestamp) &&
+    timestamp >= 0 &&
     Number.isSafeInteger(now) &&
+    now >= 0 &&
     EPHEMERAL_TIMERS.some((timer) => timer === ephemeralTimer) &&
-    timestamp + ephemeralTimer <= now
+    now >= timestamp &&
+    now - timestamp >= ephemeralTimer
   );
 }
 
@@ -243,6 +247,34 @@ function isValidPayload(payload: InnerPayload): boolean {
   );
 }
 
+function buildEnvelopeAad(
+  recipientPubKey: string,
+  ephemeralPubKey: string,
+  timestamp: number,
+  counter: number,
+): Uint8Array {
+  return textEncoder.encode(
+    JSON.stringify({
+      v: "uqzera-envelope-v1",
+      recipientPubKey,
+      ephemeralPubKey,
+      timestamp,
+      counter,
+    }),
+  );
+}
+
+function canonicalizeEnvelope(envelope: Envelope): Envelope {
+  return {
+    recipientPubKey: envelope.recipientPubKey,
+    ephemeralPubKey: envelope.ephemeralPubKey,
+    nonce: envelope.nonce,
+    ciphertext: envelope.ciphertext,
+    timestamp: envelope.timestamp,
+    counter: envelope.counter,
+  };
+}
+
 export async function buildEnvelope(
   payload: InnerPayload,
   recipientPublicKey: Uint8Array,
@@ -268,8 +300,9 @@ export async function buildEnvelope(
 
   const contentKey =
     sessionKey?.slice() ??
-    sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
-  if (contentKey.length !== sodium.crypto_secretbox_KEYBYTES) {
+    sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+  if (contentKey.length !== sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES) {
+    contentKey.fill(0);
     throw new Error("Session key has an invalid length.");
   }
 
@@ -280,10 +313,22 @@ export async function buildEnvelope(
       0,
       sodium.crypto_box_PUBLICKEYBYTES,
     );
-    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const recipientPubKeyEncoded = encodeBytes(recipientPublicKey);
+    const ephemeralPubKeyEncoded = encodeBytes(ephemeralPubKey);
+    const nonce = sodium.randombytes_buf(
+      sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES,
+    );
+    const aad = buildEnvelopeAad(
+      recipientPubKeyEncoded,
+      ephemeralPubKeyEncoded,
+      timestamp,
+      counter,
+    );
     plaintext = textEncoder.encode(JSON.stringify(payload));
-    const contentCiphertext = sodium.crypto_secretbox_easy(
+    const contentCiphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
       plaintext,
+      aad,
+      null,
       nonce,
       contentKey,
     );
@@ -292,8 +337,8 @@ export async function buildEnvelope(
       contentCiphertext,
     );
     return {
-      recipientPubKey: encodeBytes(recipientPublicKey),
-      ephemeralPubKey: encodeBytes(ephemeralPubKey),
+      recipientPubKey: recipientPubKeyEncoded,
+      ephemeralPubKey: ephemeralPubKeyEncoded,
       nonce: encodeBytes(nonce),
       ciphertext: encodeBytes(ciphertext),
       timestamp,
@@ -311,22 +356,34 @@ export async function openEnvelope(
   expectedSessionKey?: Uint8Array,
 ): Promise<InnerPayload> {
   const sodium = await initCrypto();
+  if (
+    !Number.isSafeInteger(envelope.timestamp) ||
+    envelope.timestamp < 0 ||
+    !Number.isSafeInteger(envelope.counter) ||
+    envelope.counter < 0
+  ) {
+    throw new Error("Encrypted envelope has invalid cryptographic fields.");
+  }
   const recipientPublicKey = decodeBytes(envelope.recipientPubKey);
   const ephemeralPubKey = decodeBytes(envelope.ephemeralPubKey);
   const nonce = decodeBytes(envelope.nonce);
   const ciphertext = decodeBytes(envelope.ciphertext);
 
+  const sealedKeyBodyLength =
+    sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES +
+    sodium.crypto_box_SEALBYTES -
+    sodium.crypto_box_PUBLICKEYBYTES;
+
   if (
     recipientPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
     ephemeralPubKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
+    recipientIdentity.encryptionPublicKey.length !==
+      sodium.crypto_box_PUBLICKEYBYTES ||
     recipientIdentity.encryptionPrivateKey.length !==
       sodium.crypto_box_SECRETKEYBYTES ||
-    nonce.length !== sodium.crypto_secretbox_NONCEBYTES ||
+    nonce.length !== sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES ||
     ciphertext.length <
-      sodium.crypto_secretbox_KEYBYTES +
-        sodium.crypto_box_SEALBYTES -
-        sodium.crypto_box_PUBLICKEYBYTES +
-        sodium.crypto_secretbox_MACBYTES
+      sealedKeyBodyLength + sodium.crypto_aead_xchacha20poly1305_ietf_ABYTES
   ) {
     throw new Error("Encrypted envelope has invalid cryptographic fields.");
   }
@@ -338,19 +395,14 @@ export async function openEnvelope(
 
   const sealedKey = joinBytes(
     ephemeralPubKey,
-    ciphertext.slice(
-      0,
-      sodium.crypto_secretbox_KEYBYTES +
-        sodium.crypto_box_SEALBYTES -
-        sodium.crypto_box_PUBLICKEYBYTES,
-    ),
+    ciphertext.slice(0, sealedKeyBodyLength),
   );
   const contentKey = sodium.crypto_box_seal_open(
     sealedKey,
     recipientIdentity.encryptionPublicKey,
     recipientIdentity.encryptionPrivateKey,
   );
-  if (contentKey.length !== sodium.crypto_secretbox_KEYBYTES) {
+  if (contentKey.length !== sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES) {
     contentKey.fill(0);
     throw new Error("Envelope contains an invalid session key.");
   }
@@ -363,14 +415,18 @@ export async function openEnvelope(
     throw new Error("Envelope session key does not match the contact ratchet.");
   }
 
+  const aad = buildEnvelopeAad(
+    envelope.recipientPubKey,
+    envelope.ephemeralPubKey,
+    envelope.timestamp,
+    envelope.counter,
+  );
   let plaintext: Uint8Array | undefined;
   try {
-    plaintext = sodium.crypto_secretbox_open_easy(
-      ciphertext.slice(
-        sodium.crypto_secretbox_KEYBYTES +
-          sodium.crypto_box_SEALBYTES -
-          sodium.crypto_box_PUBLICKEYBYTES,
-      ),
+    plaintext = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      null,
+      ciphertext.slice(sealedKeyBodyLength),
+      aad,
       nonce,
       contentKey,
     );
@@ -385,6 +441,7 @@ export async function openEnvelope(
         parsed.type !== "file" &&
         parsed.type !== "system") ||
       typeof parsed.content !== "string" ||
+      parsed.content.length > 10_000_000 ||
       ("ephemeralTimer" in parsed &&
         parsed.ephemeralTimer !== undefined &&
         (typeof parsed.ephemeralTimer !== "number" ||
@@ -450,12 +507,12 @@ export async function createRatchetSession(
   );
   const firstToSecond = sodium.crypto_generichash(
     sodium.crypto_secretbox_KEYBYTES,
-    textEncoder.encode("cloak-chain-step-v"),
+    textEncoder.encode("cloak-chain-v1|initiator-to-responder"),
     root,
   );
   const secondToFirst = sodium.crypto_generichash(
     sodium.crypto_secretbox_KEYBYTES,
-    textEncoder.encode("cloak-chain-step-v"),
+    textEncoder.encode("cloak-chain-v1|responder-to-initiator"),
     root,
   );
   shared.fill(0);
@@ -479,6 +536,12 @@ export async function rotateSessionKey(
     direction === "send" ? session.sendChainKey : session.receiveChainKey;
   const counter =
     direction === "send" ? session.sendCounter : session.receiveCounter;
+  if (chainKey.length !== sodium.crypto_secretbox_KEYBYTES) {
+    throw new Error("Ratchet chain key has an invalid length.");
+  }
+  if (!Number.isSafeInteger(counter) || counter < 0) {
+    throw new Error("Ratchet counter must be a non-negative integer.");
+  }
   const encodedCounter = new Uint8Array(8);
   new DataView(encodedCounter.buffer).setBigUint64(0, BigInt(counter), false);
   const messageKey = sodium.crypto_generichash(
@@ -529,28 +592,48 @@ export interface DeriveAndSkipResult {
 export async function deriveAndSkipReceiveKey(
   session: RatchetSession,
   targetCounter: number,
-  existingSkipped: Map<number, Uint8Array> = new Map(),
+  existingSkipped: Map<number, Uint8Array> = session.skippedKeys ?? new Map(),
 ): Promise<DeriveAndSkipResult> {
   await initCrypto();
   if (
     !Number.isSafeInteger(targetCounter) ||
-    targetCounter < session.receiveCounter ||
-    targetCounter > session.receiveCounter + MAX_SKIPPED_KEYS
+    targetCounter < 0 ||
+    !Number.isSafeInteger(session.receiveCounter) ||
+    session.receiveCounter < 0
   ) {
     throw new Error("Envelope counter is out of the tolerated skip range.");
   }
 
   let current = session;
   const skippedKeys: Array<[number, number[]]> = [];
+  const mergedSkipped = new Map<number, Uint8Array>(
+    Array.from(existingSkipped.entries(), ([counter, key]) => [
+      counter,
+      key.slice(),
+    ]),
+  );
+
   // Fast path: the exact key was already stashed from a previous skip.
-  const cached = existingSkipped.get(targetCounter);
+  const cached = mergedSkipped.get(targetCounter);
   if (cached) {
-    existingSkipped.delete(targetCounter);
+    mergedSkipped.delete(targetCounter);
     return {
       messageKey: cached,
-      session: { ...current, receiveCounter: targetCounter + 1 },
+      session: {
+        ...current,
+        receiveCounter: Math.max(current.receiveCounter, targetCounter + 1),
+        skippedKeys: mergedSkipped,
+      },
       skippedKeys,
     };
+  }
+
+  if (
+    targetCounter < session.receiveCounter ||
+    targetCounter > session.receiveCounter + MAX_SKIPPED_KEYS
+  ) {
+    for (const key of mergedSkipped.values()) key.fill(0);
+    throw new Error("Envelope counter is out of the tolerated skip range.");
   }
 
   while (current.receiveCounter < targetCounter) {
@@ -563,13 +646,13 @@ export async function deriveAndSkipReceiveKey(
   current = rotated.session;
   // Merge the freshly-stashed keys into the returned session so they persist
   // alongside the chain state (the caller saves this session).
-  const mergedSkipped = new Map(existingSkipped);
   for (const [counter, key] of skippedKeys) {
     mergedSkipped.set(counter, Uint8Array.from(key));
   }
   while (mergedSkipped.size > MAX_SKIPPED_KEYS) {
     const oldest = mergedSkipped.keys().next().value;
     if (oldest === undefined) break;
+    mergedSkipped.get(oldest)?.fill(0);
     mergedSkipped.delete(oldest);
   }
   return {
@@ -583,24 +666,44 @@ export async function signEnvelope(
   envelope: Envelope,
   identity: IdentityKeys,
   id: string,
+  recipientSigningPubKey?: string,
 ): Promise<SignedEnvelope> {
   const sodium = await initCrypto();
+  if (!id) {
+    throw new Error("Signed envelope requires a non-empty message id.");
+  }
+  const canonicalEnvelope = canonicalizeEnvelope(envelope);
   const senderEncryptionPubKey = encodeBytes(identity.encryptionPublicKey);
-  const canonical = textEncoder.encode(
-    JSON.stringify({ id, envelope, senderEncryptionPubKey }),
-  );
+  const canonicalPayload: {
+    id: string;
+    envelope: Envelope;
+    senderEncryptionPubKey: string;
+    recipientSigningPubKey?: string;
+  } = { id, envelope: canonicalEnvelope, senderEncryptionPubKey };
+  if (recipientSigningPubKey !== undefined) {
+    const decodedRoutingKey = decodeBytes(recipientSigningPubKey);
+    if (decodedRoutingKey.length !== sodium.crypto_sign_PUBLICKEYBYTES) {
+      throw new Error("Recipient signing key has an invalid length.");
+    }
+    canonicalPayload.recipientSigningPubKey = recipientSigningPubKey;
+  }
+  const canonical = textEncoder.encode(JSON.stringify(canonicalPayload));
   const signature = sodium.crypto_sign_detached(
     canonical,
     identity.signingPrivateKey,
   );
-  return {
+  const signed: SignedEnvelope = {
     type: "message",
     id,
     senderPubKey: encodeBytes(identity.signingPublicKey),
     senderEncryptionPubKey,
     signature: encodeBytes(signature),
-    envelope,
+    envelope: canonicalEnvelope,
   };
+  if (recipientSigningPubKey !== undefined) {
+    signed.recipientSigningPubKey = recipientSigningPubKey;
+  }
+  return signed;
 }
 
 export async function verifySignedEnvelope(
@@ -608,24 +711,52 @@ export async function verifySignedEnvelope(
 ): Promise<boolean> {
   const sodium = await initCrypto();
   try {
-    const senderPublicKey = decodeBytes(packet.senderPubKey);
-    const signature = decodeBytes(packet.signature);
     if (
-      senderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES ||
-      signature.length !== sodium.crypto_sign_BYTES ||
-      !packet.id
+      packet.type !== "message" ||
+      !packet.id ||
+      typeof packet.envelope !== "object" ||
+      packet.envelope === null ||
+      !Number.isSafeInteger(packet.envelope.timestamp) ||
+      packet.envelope.timestamp < 0 ||
+      !Number.isSafeInteger(packet.envelope.counter) ||
+      packet.envelope.counter < 0
     ) {
       return false;
     }
+    const senderPublicKey = decodeBytes(packet.senderPubKey);
+    const senderEncryptionPublicKey = decodeBytes(packet.senderEncryptionPubKey);
+    const signature = decodeBytes(packet.signature);
+    if (
+      senderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES ||
+      senderEncryptionPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
+      signature.length !== sodium.crypto_sign_BYTES
+    ) {
+      return false;
+    }
+    const canonicalEnvelope = canonicalizeEnvelope(packet.envelope);
+    const canonicalPayload: {
+      id: string;
+      envelope: Envelope;
+      senderEncryptionPubKey: string;
+      recipientSigningPubKey?: string;
+    } = {
+      id: packet.id,
+      envelope: canonicalEnvelope,
+      senderEncryptionPubKey: packet.senderEncryptionPubKey,
+    };
+    if (packet.recipientSigningPubKey !== undefined) {
+      if (typeof packet.recipientSigningPubKey !== "string") {
+        return false;
+      }
+      const routingKeyBytes = decodeBytes(packet.recipientSigningPubKey);
+      if (routingKeyBytes.length !== sodium.crypto_sign_PUBLICKEYBYTES) {
+        return false;
+      }
+      canonicalPayload.recipientSigningPubKey = packet.recipientSigningPubKey;
+    }
     return sodium.crypto_sign_verify_detached(
       signature,
-      textEncoder.encode(
-        JSON.stringify({
-          id: packet.id,
-          envelope: packet.envelope,
-          senderEncryptionPubKey: packet.senderEncryptionPubKey,
-        }),
-      ),
+      textEncoder.encode(JSON.stringify(canonicalPayload)),
       senderPublicKey,
     );
   } catch {
@@ -672,6 +803,9 @@ export async function buildTypingSignal(
   if (state !== "typing" && state !== "stop") {
     throw new Error("Typing signal state is invalid.");
   }
+  if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+    throw new Error("Typing signal timestamp must be a non-negative integer.");
+  }
   const id = crypto.randomUUID();
   const senderEncryptionPubKey = encodeBytes(identity.encryptionPublicKey);
   const recipientPubKey = encodeBytes(recipientPublicKey);
@@ -710,12 +844,18 @@ export async function verifyTypingSignal(signal: TypingSignal): Promise<boolean>
   const sodium = await initCrypto();
   try {
     const senderPublicKey = decodeBytes(signal.senderPubKey);
+    const senderEncryptionPublicKey = decodeBytes(signal.senderEncryptionPubKey);
+    const recipientPublicKey = decodeBytes(signal.recipientPubKey);
     const signature = decodeBytes(signal.signature);
     if (
       signal.type !== "typing" ||
       senderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES ||
+      senderEncryptionPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
+      recipientPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
       signature.length !== sodium.crypto_sign_BYTES ||
-      !signal.id
+      !signal.id ||
+      !Number.isSafeInteger(signal.timestamp) ||
+      signal.timestamp < 0
     ) {
       return false;
     }
@@ -746,7 +886,10 @@ export async function openTypingSignal(
     throw new Error("Typing signal signature is invalid.");
   }
   const recipientPubKey = decodeBytes(signal.recipientPubKey);
-  if (!sodium.memcmp(recipientPubKey, identity.encryptionPublicKey)) {
+  if (
+    recipientPubKey.length !== identity.encryptionPublicKey.length ||
+    !sodium.memcmp(recipientPubKey, identity.encryptionPublicKey)
+  ) {
     throw new Error("Typing signal is addressed to a different recipient.");
   }
   const sealed = decodeBytes(signal.sealed);
@@ -761,7 +904,9 @@ export async function openTypingSignal(
       typeof parsed !== "object" ||
       parsed === null ||
       !("state" in parsed) ||
-      (parsed.state !== "typing" && parsed.state !== "stop")
+      (parsed.state !== "typing" && parsed.state !== "stop") ||
+      !("timestamp" in parsed) ||
+      parsed.timestamp !== signal.timestamp
     ) {
       throw new Error("Typing signal contains an invalid payload.");
     }
@@ -806,8 +951,11 @@ export async function buildSignedReceipt(
 ): Promise<SignedReceipt> {
   const sodium = await initCrypto();
   if (
+    !messageId ||
     recipientPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
-    (status !== "delivered" && status !== "read")
+    (status !== "delivered" && status !== "read") ||
+    !Number.isSafeInteger(timestamp) ||
+    timestamp < 0
   ) {
     throw new Error("Invalid receipt parameters.");
   }
@@ -844,13 +992,19 @@ export async function verifySignedReceipt(receipt: SignedReceipt): Promise<boole
   const sodium = await initCrypto();
   try {
     const senderPublicKey = decodeBytes(receipt.senderPubKey);
+    const senderEncryptionPublicKey = decodeBytes(receipt.senderEncryptionPubKey);
+    const recipientPublicKey = decodeBytes(receipt.recipientPubKey);
     const signature = decodeBytes(receipt.signature);
     if (
       receipt.type !== "receipt" ||
       senderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES ||
+      senderEncryptionPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
+      recipientPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
       signature.length !== sodium.crypto_sign_BYTES ||
       !receipt.id ||
       !receipt.messageId ||
+      !Number.isSafeInteger(receipt.timestamp) ||
+      receipt.timestamp < 0 ||
       (receipt.status !== "delivered" && receipt.status !== "read")
     ) {
       return false;

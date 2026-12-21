@@ -1,7 +1,5 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { SettingsView } from "../../../components/SettingsView";
-
-export default function SettingsPage() {
-  return <SettingsView />;
+export default function ChatsSettingsRedirect() {
+  redirect("/settings");
 }
