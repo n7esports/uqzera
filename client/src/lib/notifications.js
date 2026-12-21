@@ -1,7 +1,7 @@
 let serviceWorkerRegistrationPromise;
 
 const NOTIFICATION_TITLE = 'UQZERA';
-const PRIVATE_NOTIFICATION_BODY = 'New encrypted message received';
+const PRIVATE_NOTIFICATION_BODY = 'New encrypted message';
 
 // List-Unsubscribe header helper: returns the RFC 8058 header value for any
 // outbound email. No email routes exist yet in this client, so this is a

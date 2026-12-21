@@ -3,6 +3,7 @@
 import React, { useEffect } from "react";
 import { ThemeProvider } from "../components/providers/ThemeProvider";
 import { DeviceSetupGate } from "../components/onboarding/DeviceSetupGate";
+import { WorkspaceEffectsProvider } from "../components/providers/WorkspaceEffectsProvider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -39,7 +40,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <ThemeProvider>
-      <DeviceSetupGate>{children}</DeviceSetupGate>
+      <DeviceSetupGate>
+        <WorkspaceEffectsProvider>{children}</WorkspaceEffectsProvider>
+      </DeviceSetupGate>
     </ThemeProvider>
   );
 }

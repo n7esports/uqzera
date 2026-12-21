@@ -112,10 +112,10 @@ const FORBIDDEN_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-function generateNonce(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return btoa(String.fromCharCode(...bytes));
-}
+const STATIC_ERROR_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
+const HSTS_HEADER = "max-age=31536000; includeSubDomains";
 
 // Loose End 1 (F-02): verify the signed session cookie issued by /api/auth/signin.
 async function hasValidSession(request: NextRequest): Promise<boolean> {
@@ -135,11 +135,27 @@ async function hasValidSession(request: NextRequest): Promise<boolean> {
   }
 }
 
-const isProduction = process.env.NODE_ENV === "production";
+function applyBaseSecurityHeaders(
+  headers: Headers,
+  isProduction: boolean,
+  isLoopbackHost: boolean,
+): void {
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Permissions-Policy", PERMISSIONS_POLICY);
+  if (isProduction && !isLoopbackHost) {
+    headers.set("Strict-Transport-Security", HSTS_HEADER);
+  }
+}
 
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
-  const nonce = generateNonce();
+  const isProduction = process.env.NODE_ENV === "production";
+  const isLoopbackHost =
+    request.nextUrl.hostname === "localhost" ||
+    request.nextUrl.hostname === "127.0.0.1" ||
+    request.nextUrl.hostname === "::1";
 
   // Redirect removed passphrase/lock/onboarding gates cleanly to /chats.
   if (
@@ -154,9 +170,7 @@ export async function middleware(request: NextRequest) {
   ) {
     const redirectUrl = new URL("/chats", request.url);
     const response = NextResponse.redirect(redirectUrl);
-    response.headers.set("X-Content-Type-Options", "nosniff");
-    response.headers.set("X-Frame-Options", "DENY");
-    response.headers.set("Referrer-Policy", "no-referrer");
+    applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
     return response;
   }
 
@@ -165,52 +179,38 @@ export async function middleware(request: NextRequest) {
     if (!(await hasValidSession(request))) {
       const redirectUrl = new URL("/auth/sign-in", request.url);
       const response = NextResponse.redirect(redirectUrl);
-      response.headers.set("X-Content-Type-Options", "nosniff");
-      response.headers.set("X-Frame-Options", "DENY");
-      response.headers.set("Referrer-Policy", "no-referrer");
+      applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
       return response;
     }
   }
 
-  // Allow crawler and static metadata files without CSP/nonce
-  const userAgent = request.headers.get("user-agent") || "";
-  const isCrawler = /bot|crawler|spider|crawling/i.test(userAgent);
-  const isMetadataFile = path === "/sitemap.xml" || path === "/robots.txt";
-  if (isCrawler || isMetadataFile) {
-    return NextResponse.next({ request: { headers: new Headers(request.headers) } });
-  }
-
-  // Maintenance / forbidden pages
+  // Maintenance / forbidden pages (always enforce CSP, Permissions-Policy, and HSTS in prod)
   if (path === "/maintenance") {
-    return new NextResponse(MAINTENANCE_HTML, {
+    const response = new NextResponse(MAINTENANCE_HTML, {
       status: 503,
       headers: {
-        "Content-Type": "text/html",
-        "X-Content-Type-Options": "nosniff",
-        "X-Frame-Options": "DENY",
-        "Referrer-Policy": "no-referrer",
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": STATIC_ERROR_CSP,
       },
     });
+    applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
+    return response;
   }
   if (path === "/forbidden") {
-    return new NextResponse(FORBIDDEN_HTML, {
+    const response = new NextResponse(FORBIDDEN_HTML, {
       status: 403,
       headers: {
-        "Content-Type": "text/html",
-        "X-Content-Type-Options": "nosniff",
-        "X-Frame-Options": "DENY",
-        "Referrer-Policy": "no-referrer",
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": STATIC_ERROR_CSP,
       },
     });
+    applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
+    return response;
   }
-
-  const isLoopbackHost =
-    request.nextUrl.hostname === "localhost" ||
-    request.nextUrl.hostname === "127.0.0.1" ||
-    request.nextUrl.hostname === "::1";
 
   // CSP in production: allow self, Next.js static/RSC inline hydration scripts,
   // and WebAssembly (libsodium + sql.js); connect to Supabase and relay.
+  // Applied unconditionally (no User-Agent crawler bypass).
   const cspDirectives = isProduction
     ? [
         "default-src 'self'",
@@ -229,22 +229,11 @@ export async function middleware(request: NextRequest) {
       ].join("; ")
     : "";
 
-  const requestHeaders = new Headers(request.headers);
-  requestHeaders.set("x-nonce", nonce);
-
-  const response = NextResponse.next({
-    request: {
-      headers: requestHeaders,
-    },
-  });
+  const response = NextResponse.next();
   if (cspDirectives) {
     response.headers.set("Content-Security-Policy", cspDirectives);
   }
-  response.headers.set("x-nonce", nonce);
-  response.headers.set("X-Content-Type-Options", "nosniff");
-  response.headers.set("X-Frame-Options", "DENY");
-  response.headers.set("Referrer-Policy", "no-referrer");
-  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
   return response;
 }
 

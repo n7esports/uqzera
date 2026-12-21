@@ -6,7 +6,12 @@
   /* === Canonical Semantic Tokens — Dark (Obsidian & Emerald) === */
   --rail: #080C14;
   --rail-icon: #9CA3AF;
+  --rail-icon-hover: #F3F4F6;
   --rail-active: #10B981;
+  --rail-active-bg: rgba(16, 185, 129, 0.14);
+  --rail-active-bg-hover: rgba(16, 185, 129, 0.22);
+  --rail-active-border: rgba(16, 185, 129, 0.35);
+  --rail-avatar-bg: #1F2937;
   --rail-border: rgba(255, 255, 255, 0.08);
   --rail-hover: rgba(255, 255, 255, 0.06);
 

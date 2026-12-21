@@ -9,9 +9,11 @@ import {
   Shield,
   Palette,
   Bell,
+  HardDrive,
   FileText,
   Scale,
   ShieldCheck,
+  QrCode,
   X,
 } from "lucide-react";
 import { useProfileStore } from "../../store/useProfileStore";
@@ -32,29 +34,36 @@ const SETTINGS_ROWS: SettingsRowItem[] = [
   {
     id: "account",
     label: "Account",
-    subtitle: "Profile, Share ID & identity backup",
-    keywords: "account profile username bio avatar share id backup export import",
+    subtitle: "Profile, Share ID & identity card",
+    keywords: "account profile username bio avatar share id qr card backup export import",
     Icon: User,
   },
   {
     id: "privacy",
     label: "Privacy",
-    subtitle: "Read receipts, typing & relay security",
-    keywords: "privacy security read receipts typing link previews screen relay",
+    subtitle: "Curtain, quick-hide, disguise & TTL",
+    keywords: "privacy security curtain quick hide disguise tab typing safety number ttl exif",
     Icon: Shield,
   },
   {
     id: "appearance",
     label: "Appearance",
-    subtitle: "Dark & Light theme",
-    keywords: "appearance theme dark light obsidian charcoal density corners monospace",
+    subtitle: "Themes, chat doodles & density",
+    keywords: "appearance theme dark light obsidian doodle wallpaper texture density text size workspace",
     Icon: Palette,
   },
   {
+    id: "storage",
+    label: "Storage & Backup",
+    subtitle: "Usage meter, portable backup & relay",
+    keywords: "storage backup export import purge relay latency diagnostics cache",
+    Icon: HardDrive,
+  },
+  {
     id: "notifications",
-    label: "Notifications",
-    subtitle: "Message alerts & notification sounds",
-    keywords: "notifications messages sounds previews muted alerts",
+    label: "Notifications & Advanced",
+    subtitle: "Alerts, motion, shortcuts & inspector",
+    keywords: "notifications messages sounds previews motion shortcuts crypto inspector",
     Icon: Bell,
   },
   {
@@ -107,16 +116,28 @@ export function SettingsSidebar({
       aria-label="Settings navigation"
       className="flex h-full w-full shrink-0 flex-col border-b border-[var(--border)] bg-[var(--sidebar)] md:w-80 md:border-b-0 md:border-r"
     >
-      {/* Top wordmark + Search pill + Green outline Settings heading */}
+      {/* Top wordmark + Search pill + Green outline Settings heading + QR shortcut */}
       <div className="shrink-0 space-y-3 px-4 pt-4 pb-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center select-none">
             <UqzeraWordmark />
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
-            <Settings className="h-3 w-3" strokeWidth={1.75} />
-            Settings
-          </span>
+          <div className="flex items-center gap-1">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+              <Settings className="h-3 w-3" strokeWidth={1.75} />
+              Settings
+            </span>
+            <button
+              type="button"
+              data-testid="settings-qr-shortcut"
+              aria-label="My QR code"
+              title="My QR code"
+              onClick={() => onSelect("account")}
+              className="inline-flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-full border-0 bg-transparent text-[var(--accent)] transition-[background-color,transform] duration-150 hover:bg-[var(--hover)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60"
+            >
+              <QrCode className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* Live Search settings pill */}

@@ -1,104 +1,26 @@
 "use client";
 
-import { useEffect } from "react";
-import { useChatStore } from "../../store/useChatStore";
+import React from "react";
+import {
+  Bell,
+  Volume2,
+  EyeOff,
+  Sparkles,
+  Keyboard,
+  Terminal,
+} from "lucide-react";
 import { useSettingsStore } from "../../store/useSettingsStore";
-import IconBellOff from "../icons/IconBellOff";
 
-const PREVIEW_KEY = "uqzera.settings.notifications.preview";
-const RINGTONE_KEY = "uqzera.settings.notifications.ringtone";
-
-export default function NotificationSettings() {
-  const preview = useSettingsStore((s) => s.showPreviews);
-  const setPreview = useSettingsStore((s) => s.setShowPreviews);
-  const ringtone = useSettingsStore((s) => s.notificationSounds);
-  const setRingtone = useSettingsStore((s) => s.setNotificationSounds);
-  const chats = useChatStore((s) => s.chats);
-
-  useEffect(() => {
-    localStorage.setItem(PREVIEW_KEY, String(preview));
-  }, [preview]);
-
-  useEffect(() => {
-    localStorage.setItem(RINGTONE_KEY, String(ringtone));
-  }, [ringtone]);
-
-  const mutedChats = chats.filter(
-    (c) => c.mutedForever || (c.mutedUntil && c.mutedUntil > Date.now()),
-  );
-
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Message Preview</h2>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          Show message content in notifications.
-        </p>
-        <div className="mt-3 flex items-center justify-between gap-4">
-          <span className="text-xs text-[var(--text-secondary)]">{preview ? "On" : "Off"}</span>
-          <Toggle
-            checked={preview}
-            onChange={setPreview}
-            label="Toggle message preview"
-          />
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Notification Sounds</h2>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          Play a sound for incoming messages.
-        </p>
-        <div className="mt-3 flex items-center justify-between gap-4">
-          <span className="text-xs text-[var(--text-secondary)]">{ringtone ? "On" : "Off"}</span>
-          <Toggle
-            checked={ringtone}
-            onChange={setRingtone}
-            label="Toggle notification sounds"
-          />
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Muted Chats</h2>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          Conversations with notifications silenced.
-        </p>
-        {mutedChats.length === 0 ? (
-          <p className="mt-3 text-xs text-[var(--text-muted)]">No muted chats.</p>
-        ) : (
-          <ul className="mt-3 flex flex-col gap-2">
-            {mutedChats.map((c) => (
-              <li
-                key={c.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm text-[var(--text-primary)]">{c.alias}</p>
-                  <p className="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                    {c.mutedForever
-                      ? "Muted forever"
-                      : `Muted until ${c.mutedUntil ? new Date(c.mutedUntil).toLocaleString() : ""}`}
-                  </p>
-                </div>
-                <IconBellOff size={14} className="shrink-0 text-[var(--text-muted)]" />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function Toggle({
+function ToggleSwitch({
   checked,
   onChange,
   label,
+  testId,
 }: {
   checked: boolean;
-  onChange: (_v: boolean) => void;
+  onChange: () => void;
   label: string;
+  testId?: string;
 }) {
   return (
     <button
@@ -106,20 +28,186 @@ function Toggle({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`inline-flex h-6 w-10 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-        checked
-          ? "border-[var(--accent)] bg-[var(--accent)]"
-          : "border-[var(--border-strong)] bg-[var(--canvas)]"
+      data-testid={testId}
+      onClick={onChange}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+        checked ? "bg-[var(--accent)]" : "bg-[var(--border-strong)]"
       }`}
     >
       <span
-        className={`block h-4 w-4 rounded-full transition-transform ${
-          checked
-            ? "translate-x-4 bg-[var(--on-accent)]"
-            : "translate-x-0 bg-[var(--text-muted)]"
+        className={`inline-block h-4 w-4 rounded-full bg-[var(--surface)] shadow-sm transition-transform duration-150 ${
+          checked ? "translate-x-6" : "translate-x-1"
         }`}
       />
     </button>
+  );
+}
+
+const KEYBOARD_SHORTCUTS = [
+  { keys: "/", desc: "Focus search bar" },
+  { keys: "Esc", desc: "Close open menu or panel" },
+  { keys: "Shift + Esc", desc: "Trigger Quick-Hide privacy curtain" },
+  { keys: "Alt + 1..5", desc: "Switch Chats, Add Person, Notes, Guide, Settings" },
+];
+
+export default function Notifications() {
+  const notificationsEnabled = useSettingsStore((s) => s.notificationsEnabled);
+  const setNotificationsEnabled = useSettingsStore((s) => s.setNotificationsEnabled);
+  const notificationSounds = useSettingsStore((s) => s.notificationSounds);
+  const setNotificationSounds = useSettingsStore((s) => s.setNotificationSounds);
+  const hideNotificationPreviews = useSettingsStore((s) => s.hideNotificationPreviews);
+  const setHideNotificationPreviews = useSettingsStore((s) => s.setHideNotificationPreviews);
+  const reduceMotion = useSettingsStore((s) => s.reduceMotion);
+  const setReduceMotion = useSettingsStore((s) => s.setReduceMotion);
+  const cryptoInspectorMode = useSettingsStore((s) => s.cryptoInspectorMode);
+  const setCryptoInspectorMode = useSettingsStore((s) => s.setCryptoInspectorMode);
+
+  return (
+    <div className="space-y-5">
+      {/* Message Notifications (NO call alerts) */}
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Message Notifications
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Manage desktop message alerts, sounds, and lock-screen preview privacy.
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Bell className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Desktop Message Alerts
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Show browser notifications when encrypted messages arrive.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={notificationsEnabled}
+            onChange={() => setNotificationsEnabled(!notificationsEnabled)}
+            label="Toggle Desktop Message Alerts"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Volume2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Notification Sounds
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Play a subtle chime for incoming messages.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={notificationSounds}
+            onChange={() => setNotificationSounds(!notificationSounds)}
+            label="Toggle Notification Sounds"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Hide Notification Previews
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Display only &ldquo;New encrypted message&rdquo; without sender name or message text.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={hideNotificationPreviews}
+            onChange={() => setHideNotificationPreviews(!hideNotificationPreviews)}
+            label="Toggle Hide Notification Previews"
+            testId="toggle-hide-previews"
+          />
+        </div>
+      </section>
+
+      {/* Motion & Advanced */}
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Motion & Advanced
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Control UI transitions and enable cryptographic session telemetry.
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Reduce Motion
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Disable slide, spring, and pop animations across the interface.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={reduceMotion}
+            onChange={() => setReduceMotion(!reduceMotion)}
+            label="Toggle Reduce Motion"
+            testId="toggle-reduce-motion"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Live Crypto Inspector Mode
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Display XChaCha20-Poly1305 cipher, ratchet counters, and Ed25519/X25519 telemetry in Contact Info.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={cryptoInspectorMode}
+            onChange={() => setCryptoInspectorMode(!cryptoInspectorMode)}
+            label="Toggle Live Crypto Inspector Mode"
+            testId="toggle-crypto-inspector"
+          />
+        </div>
+      </section>
+
+      {/* Keyboard Shortcuts Reference */}
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-3">
+        <div className="flex items-center gap-2">
+          <Keyboard className="h-4 w-4 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Keyboard Shortcuts
+          </h3>
+        </div>
+        <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
+          {KEYBOARD_SHORTCUTS.map((item) => (
+            <div
+              key={item.keys}
+              className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+            >
+              <span className="text-[var(--text-body)]">{item.desc}</span>
+              <kbd className="shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
+                {item.keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
   );
 }

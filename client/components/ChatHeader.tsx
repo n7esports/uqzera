@@ -12,6 +12,7 @@ import {
   Download,
   Info,
   MoreVertical,
+  Palette,
   Search,
   ShieldCheck,
   Star,
@@ -20,7 +21,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { useSettingsStore } from "../store/useSettingsStore";
-import { useChatStore, type ChatSummary } from "../store/useChatStore";
+import { CHAT_DOODLE_THEMES } from "../lib/chatWallpapers";
+import { isSandboxChat, useChatStore, type ChatSummary } from "../store/useChatStore";
 
 interface ChatHeaderProps {
   chat: ChatSummary | null;
@@ -80,19 +82,22 @@ export function ChatHeader({
   onCloseChat,
   isMobile = false,
 }: ChatHeaderProps) {
-  const { density } = useSettingsStore();
-  const {
-    ephemeralTtl,
-    setEphemeralTtl,
-    updateChat,
-    clearChatMessages,
-    deleteChat,
-    setActiveChat,
-    showToast,
-  } = useChatStore();
+  const density = useSettingsStore((s) => s.density);
+  const perChatDoodle = useSettingsStore((s) =>
+    chat ? s.perChatDoodleTheme[chat.id] ?? null : null,
+  );
+  const setChatDoodleOverride = useSettingsStore((s) => s.setChatDoodleOverride);
+  const ephemeralTtl = useChatStore((s) => s.ephemeralTtl);
+  const setEphemeralTtl = useChatStore((s) => s.setEphemeralTtl);
+  const updateChat = useChatStore((s) => s.updateChat);
+  const clearChatMessages = useChatStore((s) => s.clearChatMessages);
+  const deleteChat = useChatStore((s) => s.deleteChat);
+  const setActiveChat = useChatStore((s) => s.setActiveChat);
+  const showToast = useChatStore((s) => s.showToast);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [ttlOpen, setTtlOpen] = useState(false);
+  const [wallpaperOpen, setWallpaperOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -142,6 +147,7 @@ export function ChatHeader({
   const isMuted = Boolean(
     chat?.mutedForever || (chat?.mutedUntil !== undefined && chat.mutedUntil > Date.now()),
   );
+  const sandbox = isSandboxChat(chat);
 
   const closeMenu = () => {
     setMenuOpen(false);
@@ -154,7 +160,7 @@ export function ChatHeader({
       className={`sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 ${headerHeight} ${contentPadding} bg-[var(--subbar)] border-b border-[var(--border)]`}
       role="banner"
     >
-      {/* Left: Back + Avatar + Name + E2EE Pill */}
+      {/* Left: Back + Avatar + Name + Demo/E2EE Pill */}
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         {onBack && (
           <button
@@ -182,6 +188,11 @@ export function ChatHeader({
               {chat?.alias || "Unknown"}
             </h1>
 
+            {sandbox && (
+              <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
+                Demo
+              </span>
+            )}
             {chat?.favorite && (
               <Star className="h-3.5 w-3.5 shrink-0 text-[var(--accent)] fill-current" aria-label="Favourite" />
             )}
@@ -191,19 +202,28 @@ export function ChatHeader({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenVerifyKey}
-          disabled={!onOpenVerifyKey}
-          title={shareId ? `Verify key (${shortShareId})` : "Verification key pending"}
-          aria-label={shareId ? "Verify E2EE fingerprint" : "E2EE key pending"}
-          className={`hidden sm:inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] transition-colors ${
-            onOpenVerifyKey ? "hover:opacity-90 cursor-pointer" : "cursor-default"
-          }`}
-        >
-          <ShieldCheck className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
-          <span>{shareId ? "E2EE" : "Pending"}</span>
-        </button>
+        {!sandbox ? (
+          <button
+            type="button"
+            onClick={onOpenVerifyKey}
+            disabled={!onOpenVerifyKey}
+            title={shareId ? `Verify key (${shortShareId})` : "Verification key pending"}
+            aria-label={shareId ? "Verify E2EE fingerprint" : "E2EE key pending"}
+            className={`hidden sm:inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)] transition-colors ${
+              onOpenVerifyKey ? "hover:opacity-90 cursor-pointer" : "cursor-default"
+            }`}
+          >
+            <ShieldCheck className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+            <span>{shareId ? "E2EE" : "Pending"}</span>
+          </button>
+        ) : (
+          <span
+            title="Local sandbox conversation stored in encrypted on-device SQLite"
+            className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)]"
+          >
+            Local Only
+          </span>
+        )}
       </div>
 
       {/* Right: Borderless Search + Borderless Overflow Menu (NO Calling) */}
@@ -239,7 +259,7 @@ export function ChatHeader({
             <div
               role="menu"
               data-menu-surface="true"
-              className="absolute right-0 top-full mt-1.5 z-30 w-56 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]"
+              className="uqz-pop-in absolute right-0 top-full mt-1.5 z-30 w-56 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]"
             >
               {/* Group 1: Info, Search, Select */}
               {onOpenContactInfo && (
@@ -347,6 +367,59 @@ export function ChatHeader({
                       }`}
                     >
                       {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setWallpaperOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Palette className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Chat wallpaper</span>
+                </span>
+                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                  {perChatDoodle ? perChatDoodle.split("-")[0] : "Default"}
+                </span>
+              </button>
+
+              {wallpaperOpen && (
+                <div className="mx-2 mb-1 grid grid-cols-2 gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatDoodleOverride(chat.id, null);
+                      setWallpaperOpen(false);
+                      closeMenu();
+                    }}
+                    className={`rounded-md px-2 py-1 text-left text-[11px] transition-colors ${
+                      perChatDoodle === null
+                        ? "bg-[var(--selected)] text-[var(--accent)] font-semibold"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                    }`}
+                  >
+                    Default
+                  </button>
+                  {CHAT_DOODLE_THEMES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setChatDoodleOverride(chat.id, item.id);
+                        setWallpaperOpen(false);
+                        closeMenu();
+                      }}
+                      className={`truncate rounded-md px-2 py-1 text-left text-[11px] transition-colors ${
+                        perChatDoodle === item.id
+                          ? "bg-[var(--selected)] text-[var(--accent)] font-semibold"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                      }`}
+                    >
+                      {item.name}
                     </button>
                   ))}
                 </div>

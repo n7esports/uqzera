@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { BookOpen, FileText, MessageCircle, Plus, Settings } from "lucide-react";
+import { BookOpen, FileText, MessageCircle, Settings, UserPlus } from "lucide-react";
 import { useChatStore } from "@/store/useChatStore";
 
 export interface MobileBottomBarProps {
@@ -86,12 +86,10 @@ export default function MobileBottomBar({
     router.push("/settings");
   };
 
-  const tabClass = (active: boolean, isGuide = false) =>
+  const tabClass = (active: boolean) =>
     `relative flex h-12 min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
       active
-        ? isGuide
-          ? "text-[#10B981]"
-          : "text-[var(--accent)]"
+        ? "text-[var(--accent)]"
         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
     }`;
 
@@ -140,9 +138,10 @@ export default function MobileBottomBar({
           data-testid="mobile-add"
           onClick={handleAdd}
           aria-label="Add person"
-          className="mx-1 flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60"
+          aria-current={addPersonActive ? "page" : undefined}
+          className="mx-1 flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--on-accent)] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-hover)] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60"
         >
-          <Plus className="h-5 w-5" strokeWidth={2.25} aria-hidden="true" />
+          <UserPlus className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
         </button>
 
         <button
@@ -150,12 +149,12 @@ export default function MobileBottomBar({
           data-testid="mobile-guide"
           onClick={handleGuide}
           aria-current={guideActive ? "page" : undefined}
-          className={tabClass(guideActive, true)}
+          className={tabClass(guideActive)}
         >
           {guideActive && (
             <span
               aria-hidden="true"
-              className="absolute top-0 h-0.5 w-6 rounded-full bg-[#10B981]"
+              className="absolute top-0 h-0.5 w-6 rounded-full bg-[var(--accent)]"
             />
           )}
           <BookOpen className="h-5 w-5" strokeWidth={1.85} aria-hidden="true" />

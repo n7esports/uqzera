@@ -11,10 +11,12 @@ const axePath = path.join(root, "client", "node_modules", "axe-core", "axe.min.j
 const axeCode = fs.readFileSync(axePath, "utf8");
 
 const PAGES = [
-  { name: "404", url: "http://localhost:3000/not-found" },
-  { name: "500", url: "http://localhost:3000/error" },
-  { name: "chat-list", url: "http://localhost:3000/chats" },
-  { name: "chat-view", url: "http://localhost:3000/chats/elena-vance" },
+  { name: "chats", url: "http://localhost:3000/chats" },
+  { name: "notes", url: "http://localhost:3000/notes" },
+  { name: "settings", url: "http://localhost:3000/settings" },
+  { name: "legal-privacy", url: "http://localhost:3000/legal/privacy" },
+  { name: "legal-terms", url: "http://localhost:3000/legal/terms" },
+  { name: "legal-copyright", url: "http://localhost:3000/legal/copyright" },
 ];
 
 (async () => {

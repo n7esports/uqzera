@@ -1,17 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
   Lock,
   MessageSquare,
   Pin,
   Send,
+  ShieldAlert,
   Trash2,
   X,
 } from "lucide-react";
-import { useChatStore } from "../store/useChatStore";
+import { isSandboxChat, useChatStore } from "../store/useChatStore";
 import { useSettingsStore } from "../store/useSettingsStore";
+import { getChatCanvasStyle } from "../lib/chatWallpapers";
 import { type ChatMessage } from "../types/index";
 import MessageBubble from "./MessageBubble";
 import { ChatHeader } from "./ChatHeader";
@@ -25,6 +27,70 @@ const COMPOSER_TTL_OPTIONS = [
   { value: 3600, label: "1h" },
   { value: 86400, label: "24h" },
 ] as const;
+
+const CHAT_ANIMATION_STYLES = `
+@keyframes uqz-msg-in {
+  0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes uqz-pop-in {
+  0% { opacity: 0; transform: scale(0.92) translate3d(0, 4px, 0); }
+  100% { opacity: 1; transform: scale(1) translate3d(0, 0, 0); }
+}
+@keyframes uqz-fade-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+@keyframes uqz-typing-dot {
+  0%, 80%, 100% { opacity: 0.35; transform: translate3d(0, 0, 0); }
+  40% { opacity: 1; transform: translate3d(0, -3px, 0); }
+}
+.uqz-msg-in {
+  animation: uqz-msg-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.uqz-pop-in {
+  animation: uqz-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.uqz-fade-in {
+  animation: uqz-fade-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.uqz-typing-dot {
+  animation: uqz-typing-dot 1.1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .uqz-msg-in,
+  .uqz-pop-in,
+  .uqz-fade-in,
+  .uqz-typing-dot {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+`;
+
+function formatDatePill(timestamp: number): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) {
+    return "Today";
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) {
+    return "Yesterday";
+  }
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return date.toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+function getDateKey(timestamp: number): string {
+  const d = new Date(timestamp);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
 
 export function ChatView({
   chatId: propChatId,
@@ -48,6 +114,9 @@ export function ChatView({
   const chat = useChatStore((state) =>
     chatId ? state.chats.find((entry) => entry.id === chatId) ?? null : null,
   );
+  const isPeerTyping = useChatStore((state) =>
+    chatId ? Boolean(state.peerTypingByChat?.[chatId]) : false,
+  );
 
   const sendMessage = useChatStore((state) => state.sendMessage);
   const replyTo = useChatStore((state) => state.replyTo);
@@ -66,8 +135,87 @@ export function ChatView({
   const [contactInfoOpen, setContactInfoOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
+  const [stickyDateLabel, setStickyDateLabel] = useState<string | null>(null);
+  const [isScrolling, setIsScrolling] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const monospaceKeys = useSettingsStore((state) => state.monospaceKeys);
+  const globalDoodleTheme = useSettingsStore((state) => state.chatDoodleTheme);
+  const perChatDoodleTheme = useSettingsStore((state) =>
+    chatId ? state.perChatDoodleTheme[chatId] : undefined,
+  );
+  const canvasTexture = useSettingsStore((state) => state.canvasTexture);
+  const messageDensity = useSettingsStore((state) => state.messageDensity);
+  const textSize = useSettingsStore((state) => state.textSize);
+  const enterToSend = useSettingsStore((state) => state.enterToSend);
+  const safetyNumberAlerts = useSettingsStore((state) => state.safetyNumberAlerts);
+  const sandbox = isSandboxChat(chat);
+
+  const effectiveDoodleTheme = perChatDoodleTheme ?? globalDoodleTheme;
+  const chatCanvasStyle = useMemo(
+    () => getChatCanvasStyle(effectiveDoodleTheme, canvasTexture),
+    [effectiveDoodleTheme, canvasTexture],
+  );
+  const densityClass =
+    messageDensity === "compact"
+      ? "space-y-1.5"
+      : messageDensity === "comfortable"
+        ? "space-y-5"
+        : "space-y-3";
+  const textSizeClass =
+    textSize === "sm"
+      ? "text-[13px]"
+      : textSize === "lg"
+        ? "text-[16px]"
+        : "text-sm";
+
+  // Safety Number Change Alerts: track baseline fingerprint per chat in localStorage
+  const [safetyChanged, setSafetyChanged] = useState(false);
+  const currentFingerprint = useMemo(() => {
+    if (!chat || sandbox) return "";
+    return `${chat.recipientPubKey}:${chat.peerSigningPubKey || ""}`;
+  }, [chat, sandbox]);
+
+  useEffect(() => {
+    if (!chat || !currentFingerprint || !safetyNumberAlerts || typeof window === "undefined") {
+      setSafetyChanged(false);
+      return;
+    }
+    try {
+      const storageKey = "uqzera.safety-fingerprints.v1";
+      const raw = window.localStorage.getItem(storageKey);
+      const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+      if (!map[chat.id]) {
+        map[chat.id] = currentFingerprint;
+        window.localStorage.setItem(storageKey, JSON.stringify(map));
+        setSafetyChanged(false);
+      } else if (map[chat.id] !== currentFingerprint) {
+        setSafetyChanged(true);
+      } else {
+        setSafetyChanged(false);
+      }
+    } catch {
+      setSafetyChanged(false);
+    }
+  }, [chat, currentFingerprint, safetyNumberAlerts]);
+
+  const handleTrustNewSafetyNumber = useCallback(() => {
+    if (!chat || !currentFingerprint || typeof window === "undefined") return;
+    try {
+      const storageKey = "uqzera.safety-fingerprints.v1";
+      const raw = window.localStorage.getItem(storageKey);
+      const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+      map[chat.id] = currentFingerprint;
+      window.localStorage.setItem(storageKey, JSON.stringify(map));
+    } catch {
+      // ignore
+    }
+    setSafetyChanged(false);
+  }, [chat, currentFingerprint]);
 
   const visibleMessages = useMemo(() => {
     const q = messageSearch.trim().toLowerCase();
@@ -83,11 +231,87 @@ export function ChatView({
   );
   const latestPinned = pinnedMessages[pinnedMessages.length - 1] ?? null;
 
+  const fallbackDateLabel = useMemo(() => {
+    if (visibleMessages.length === 0) return null;
+    return formatDatePill(visibleMessages[visibleMessages.length - 1].timestamp);
+  }, [visibleMessages]);
+
+  const updateStickyDate = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container || visibleMessages.length === 0) {
+      setStickyDateLabel(null);
+      return;
+    }
+    const containerTop = container.getBoundingClientRect().top;
+    const nodes = container.querySelectorAll<HTMLElement>("[data-message-ts]");
+    let topTs: number | null = null;
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom >= containerTop + 32) {
+        const parsed = Number(node.getAttribute("data-message-ts"));
+        if (Number.isFinite(parsed)) {
+          topTs = parsed;
+          break;
+        }
+      }
+    }
+    if (topTs !== null) {
+      setStickyDateLabel(formatDatePill(topTs));
+    } else if (visibleMessages.length > 0) {
+      setStickyDateLabel(formatDatePill(visibleMessages[0].timestamp));
+    }
+  }, [visibleMessages]);
+
+  const handleScroll = useCallback(() => {
+    updateStickyDate();
+    setIsScrolling(true);
+    if (scrollIdleTimerRef.current) {
+      clearTimeout(scrollIdleTimerRef.current);
+    }
+    scrollIdleTimerRef.current = setTimeout(() => {
+      setIsScrolling(false);
+    }, 1100);
+  }, [updateStickyDate]);
+
+  useEffect(() => {
+    setFocusedMessageId(null);
+    setSelectMode(false);
+    setSelectedIds([]);
+  }, [chatId]);
+
+  useEffect(() => {
+    updateStickyDate();
+  }, [updateStickyDate, chatId]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, isPeerTyping]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollIdleTimerRef.current) {
+        clearTimeout(scrollIdleTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!focusedMessageId) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFocusedMessageId(null);
+      }
+    };
+    document.addEventListener("keydown", handleEsc);
+    return () => document.removeEventListener("keydown", handleEsc);
+  }, [focusedMessageId]);
+
   const handleSend = async () => {
-    if (!content.trim() || !chatId || chat?.blocked) return;
+    const trimmed = content.trim();
+    if (!trimmed || !chatId || chat?.blocked) return;
+    setContent("");
     try {
-      await sendMessage(chatId, { content: content.trim() });
-      setContent("");
+      await sendMessage(chatId, { content: trimmed });
     } catch (error) {
       console.error("Send failed", error);
     }
@@ -134,6 +358,14 @@ export function ChatView({
     });
   };
 
+  const handleRequestFocus = useCallback((id: string) => {
+    setFocusedMessageId(id);
+  }, []);
+
+  const handleDismissFocus = useCallback(() => {
+    setFocusedMessageId(null);
+  }, []);
+
   if (!chatId || !chat) {
     return (
       <div className="flex-1 h-full flex flex-col items-center justify-center bg-[var(--canvas)] text-[var(--text-secondary)] p-6">
@@ -143,8 +375,12 @@ export function ChatView({
     );
   }
 
+  const activeDatePill = stickyDateLabel ?? fallbackDateLabel;
+
   return (
     <div className="flex flex-1 h-full min-h-0 overflow-hidden bg-[var(--canvas)]">
+      <style>{CHAT_ANIMATION_STYLES}</style>
+
       {/* Main chat column */}
       <div className="flex flex-1 h-full min-h-0 min-w-0 flex-col overflow-hidden">
         <ChatHeader
@@ -250,13 +486,78 @@ export function ChatView({
           </div>
         )}
 
+        {/* Safety Number Change Alert Banner */}
+        {safetyChanged && safetyNumberAlerts && (
+          <div
+            role="alert"
+            data-testid="safety-number-alert"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--warning-bg)] px-4 py-2.5 text-xs text-[var(--text-primary)]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--warning)]" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">
+                Safety number changed for {chat.alias}. Verify their Ed25519/X25519 fingerprint before sharing sensitive messages.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenVerifyKey && (
+                <button
+                  type="button"
+                  onClick={onOpenVerifyKey}
+                  className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-colors"
+                >
+                  Verify key
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleTrustNewSafetyNumber}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover)] transition-colors"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Message List */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 pb-20 md:pb-4 space-y-3 custom-scrollbar">
-          <div className="flex justify-center mb-4">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          data-doodle-theme={effectiveDoodleTheme}
+          data-canvas-texture={canvasTexture}
+          style={chatCanvasStyle}
+          className={`relative flex-1 min-h-0 overflow-y-auto p-4 pb-20 md:pb-4 ${densityClass} ${textSizeClass} custom-scrollbar`}
+        >
+          {/* Focused Message Backdrop Blur Overlay (sits behind z-50 lifted bubble) */}
+          {focusedMessageId && (
+            <div
+              role="presentation"
+              aria-hidden="true"
+              onClick={() => setFocusedMessageId(null)}
+              className="fixed inset-0 z-40 bg-[var(--overlay-scrim)] backdrop-blur-sm uqz-fade-in"
+            />
+          )}
+
+          {/* Sticky Floating Translucent Date Pill */}
+          {activeDatePill && (
+            <div className="sticky top-1 z-10 pointer-events-none flex justify-center">
+              <div
+                aria-live="polite"
+                className={`rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_86%,transparent)] backdrop-blur-md px-3 py-1 font-mono text-[10px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-card)] transition-opacity duration-200 ${
+                  isScrolling ? "opacity-100" : "opacity-85"
+                }`}
+              >
+                {activeDatePill}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-center mb-3">
             <div className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1 flex items-center gap-1.5">
               <Lock className="h-3 w-3 text-[var(--accent)]" strokeWidth={2} aria-hidden="true" />
               <span className="font-mono text-[10px] text-[var(--text-secondary)] uppercase tracking-[0.08em]">
-                End-to-end encrypted
+                {sandbox ? "Local Demo Sandbox · Encrypted SQLite" : "End-to-end encrypted"}
               </span>
             </div>
           </div>
@@ -270,22 +571,68 @@ export function ChatView({
               </div>
               <h2 className="text-base font-semibold text-[var(--text-primary)]">{chat.alias}</h2>
               <p className="text-xs text-[var(--text-secondary)] mt-1">
-                {messageSearch ? "No matching messages." : "Direct secure channel established."}
+                {messageSearch
+                  ? "No matching messages."
+                  : sandbox
+                    ? "Send a message below to test local replies, reactions, and pinning."
+                    : "Direct secure channel established."}
               </p>
             </div>
           ) : (
-            visibleMessages.map((msg: ChatMessage) => (
-              <MessageBubble
-                key={msg.id}
-                message={msg}
-                isMe={msg.outgoing}
-                senderAlias={chat.alias}
-                selectMode={selectMode}
-                selected={selectedIds.includes(msg.id)}
-                onToggleSelect={handleToggleSelect}
-              />
-            ))
+            visibleMessages.map((msg: ChatMessage, index: number) => {
+              const prevMsg = index > 0 ? visibleMessages[index - 1] : null;
+              const showDayDivider =
+                prevMsg !== null && getDateKey(prevMsg.timestamp) !== getDateKey(msg.timestamp);
+              return (
+                <div key={msg.id} className="space-y-3">
+                  {showDayDivider && (
+                    <div className="flex justify-center py-1">
+                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                        {formatDatePill(msg.timestamp)}
+                      </span>
+                    </div>
+                  )}
+                  <MessageBubble
+                    message={msg}
+                    isMe={msg.outgoing}
+                    senderAlias={chat.alias}
+                    selectMode={selectMode}
+                    selected={selectedIds.includes(msg.id)}
+                    onToggleSelect={handleToggleSelect}
+                    isFocused={focusedMessageId === msg.id}
+                    onRequestFocus={handleRequestFocus}
+                    onDismissFocus={handleDismissFocus}
+                  />
+                </div>
+              );
+            })
           )}
+
+          {/* Live Peer Typing Indicator */}
+          {isPeerTyping && (
+            <div
+              role="status"
+              aria-label={`${chat.alias} is typing`}
+              className="uqz-msg-in flex items-center justify-start"
+            >
+              <div className="inline-flex items-center gap-1.5 rounded-xl rounded-tl-sm border border-[var(--bubble-in-border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-[var(--shadow-card)]">
+                <span
+                  className="uqz-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]"
+                  style={{ animationDelay: "0ms" }}
+                />
+                <span
+                  className="uqz-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]"
+                  style={{ animationDelay: "160ms" }}
+                />
+                <span
+                  className="uqz-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]"
+                  style={{ animationDelay: "320ms" }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
         </div>
 
         {/* Composer Dock */}
@@ -293,7 +640,7 @@ export function ChatView({
           <div className="max-w-4xl mx-auto flex flex-col gap-2">
             {/* Quoted Reply Bar */}
             {replyTo && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2">
+              <div className="uqz-pop-in flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2">
                 <div className="min-w-0 border-l-2 border-[var(--accent)] pl-2.5">
                   <p className="font-mono text-[10px] font-semibold text-[var(--accent)]">
                     Replying to {replyTo.alias}
@@ -332,12 +679,23 @@ export function ChatView({
                     value={content}
                     onChange={(e) => setContent(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
+                      if (enterToSend) {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSend();
+                        }
+                      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                         e.preventDefault();
-                        handleSend();
+                        void handleSend();
                       }
                     }}
-                    placeholder="Secure message..."
+                    placeholder={
+                      sandbox
+                        ? "Message UQZERA Sandbox..."
+                        : enterToSend
+                          ? "Secure message..."
+                          : "Secure message (Ctrl/Cmd + Enter to send)..."
+                    }
                     aria-label="Secure message input"
                     rows={1}
                     className={`flex-1 bg-transparent border-none outline-none text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] text-sm py-2 resize-none max-h-32 ${
@@ -346,7 +704,7 @@ export function ChatView({
                   />
                   <button
                     type="button"
-                    onClick={handleSend}
+                    onClick={() => void handleSend()}
                     disabled={!content.trim()}
                     aria-label="Send message"
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
@@ -393,7 +751,7 @@ export function ChatView({
                     </div>
                   </div>
                   <span className="hidden sm:inline font-mono text-[10px] text-[var(--text-secondary)]">
-                    E2EE · Zero-knowledge relay
+                    {sandbox ? "Local Demo · Zero relay traffic" : "E2EE · Zero-knowledge relay"}
                   </span>
                 </div>
               </>

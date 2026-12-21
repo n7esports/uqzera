@@ -10,17 +10,53 @@ const SQLITE_KEY_STORE = "keys";
 const SQLITE_KEY_ID = "sqlite-aes-key";
 const SQLITE_IDB_HEADER = new Uint8Array([0x55, 0x51, 0x5a, 0x32]); // "UQZ2" magic for IDB-key encrypted blobs
 
+const PERSIST_DEBOUNCE_MS = 250;
+const PERSIST_IDLE_TIMEOUT_MS = 1000;
+
+interface CachedPassphraseKey {
+  passphrase: string;
+  salt: Uint8Array;
+  key: CryptoKey;
+}
+
 let db: any = null;
 let dbLoadingPromise: Promise<void> | null = null;
 let activePassphrase: string | null = null;
 let activeIdbKey: CryptoKey | null = null;
+let cachedPassphraseKey: CachedPassphraseKey | null = null;
 let pendingPassphrase: string | null = null;
 let pendingUseIdbKey = false;
 let activePersistPromise: Promise<void> | null = null;
 let storeGeneration = 0;
+let clearGeneration = 0;
+let dirtyVersion = 0;
+let persistedVersion = 0;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistIdleHandle: number | null = null;
 
 export { db };
+
+function clearCachedPassphraseKey(): void {
+  if (cachedPassphraseKey) {
+    cachedPassphraseKey.salt.fill(0);
+    cachedPassphraseKey = null;
+  }
+}
+
+function cancelScheduledPersist(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (
+    persistIdleHandle !== null &&
+    typeof window !== "undefined" &&
+    typeof window.cancelIdleCallback === "function"
+  ) {
+    window.cancelIdleCallback(persistIdleHandle);
+    persistIdleHandle = null;
+  }
+}
 
 function openSqliteKeyDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") {
@@ -75,11 +111,11 @@ function hasIdbHeader(buffer: Uint8Array): boolean {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK_SIZE = 0x8000;
+  const CHUNK_SIZE = 0x4000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
     const chunk = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
-    parts.push(String.fromCharCode.apply(null, Array.from(chunk)));
+    parts.push(String.fromCharCode.apply(null, chunk as unknown as number[]));
   }
   return btoa(parts.join(""));
 }
@@ -146,6 +182,17 @@ async function deriveKeyFromPassphrase(passphrase: string, salt: Uint8Array): Pr
   }
 }
 
+async function getOrDeriveSessionKey(passphrase: string): Promise<{ key: CryptoKey; salt: Uint8Array }> {
+  if (cachedPassphraseKey && cachedPassphraseKey.passphrase === passphrase) {
+    return { key: cachedPassphraseKey.key, salt: cachedPassphraseKey.salt };
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await deriveKeyFromPassphrase(passphrase, salt);
+  clearCachedPassphraseKey();
+  cachedPassphraseKey = { passphrase, salt: new Uint8Array(salt), key };
+  return { key, salt: cachedPassphraseKey.salt };
+}
+
 async function encryptWithAES(key: CryptoKey, data: Uint8Array, salt: Uint8Array): Promise<{ iv: Uint8Array; ciphertext: Uint8Array }> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
 
@@ -180,6 +227,7 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
   if (dbLoadingPromise) return dbLoadingPromise;
 
   const myGeneration = storeGeneration;
+  const myClearGen = clearGeneration;
   dbLoadingPromise = (async () => {
     try {
       const isVitest = typeof process !== "undefined" && Boolean(process.env?.VITEST);
@@ -208,6 +256,7 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
           decrypted = await decryptWithAES(key, iv, salt, ciphertext);
           activeIdbKey = key;
           activePassphrase = passphrase ?? null;
+          clearCachedPassphraseKey();
         } else {
           if (!passphrase) {
             throw new Error("Passphrase required to decrypt legacy SQLite store.");
@@ -219,10 +268,17 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
           decrypted = await decryptWithAES(key, iv, salt, ciphertext);
           activePassphrase = passphrase;
           activeIdbKey = null;
+          clearCachedPassphraseKey();
+          cachedPassphraseKey = { passphrase, salt: new Uint8Array(salt), key };
         }
         try {
-          if (myGeneration !== storeGeneration) return;
+          if (myGeneration !== storeGeneration) {
+            clearCachedPassphraseKey();
+            return;
+          }
           db = new SQL.Database(decrypted);
+          dirtyVersion = 0;
+          persistedVersion = 0;
         } finally {
           decrypted.fill(0);
         }
@@ -292,10 +348,13 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
         db = freshDb;
         activePassphrase = passphrase ?? null;
         activeIdbKey = idbKey;
-        await persistToStorage(passphrase, idbKey);
+        dirtyVersion = 0;
+        persistedVersion = 0;
+        await persistToStorage(passphrase, idbKey, myClearGen);
         if (myGeneration !== storeGeneration) {
           activePassphrase = null;
           activeIdbKey = null;
+          clearCachedPassphraseKey();
           if (db === freshDb) {
             freshDb.close?.();
             db = null;
@@ -306,6 +365,7 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
       if (myGeneration === storeGeneration) {
         activePassphrase = null;
         activeIdbKey = null;
+        clearCachedPassphraseKey();
         dbLoadingPromise = null;
       }
       throw e;
@@ -315,13 +375,18 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
   return dbLoadingPromise;
 }
 
-async function persistToStorage(passphrase?: string | null, idbKey?: CryptoKey | null) {
-  if (!db || typeof localStorage === 'undefined') return;
+async function persistToStorage(
+  passphrase?: string | null,
+  idbKey?: CryptoKey | null,
+  expectedClearGen = clearGeneration,
+): Promise<boolean> {
+  if (!db || typeof localStorage === 'undefined') return false;
   const binaryDb: Uint8Array = db.export();
   try {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
     if (idbKey) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
       const { iv, ciphertext } = await encryptWithAES(idbKey, binaryDb, salt);
+      if (expectedClearGen !== clearGeneration) return false;
       const finalBuffer = new Uint8Array(
         SQLITE_IDB_HEADER.length + iv.length + salt.length + ciphertext.length,
       );
@@ -330,16 +395,19 @@ async function persistToStorage(passphrase?: string | null, idbKey?: CryptoKey |
       finalBuffer.set(salt, SQLITE_IDB_HEADER.length + iv.length);
       finalBuffer.set(ciphertext, SQLITE_IDB_HEADER.length + iv.length + salt.length);
       localStorage.setItem('uqzera_sqlite_db_path', bytesToBase64(finalBuffer));
+      return true;
     } else if (passphrase) {
-      const key = await deriveKeyFromPassphrase(passphrase, salt);
+      const { key, salt } = await getOrDeriveSessionKey(passphrase);
       const { iv, ciphertext } = await encryptWithAES(key, binaryDb, salt);
-
+      if (expectedClearGen !== clearGeneration) return false;
       const finalBuffer = new Uint8Array(iv.length + salt.length + ciphertext.length);
       finalBuffer.set(iv, 0);
       finalBuffer.set(salt, iv.length);
       finalBuffer.set(ciphertext, iv.length + salt.length);
       localStorage.setItem('uqzera_sqlite_db_path', bytesToBase64(finalBuffer));
+      return true;
     }
+    return false;
   } finally {
     binaryDb.fill(0);
   }
@@ -352,8 +420,14 @@ async function persistToStorage(passphrase?: string | null, idbKey?: CryptoKey |
 export async function closeSqliteStore(): Promise<void> {
   storeGeneration += 1;
   await flushPendingPersist();
+  cancelScheduledPersist();
+  pendingPassphrase = null;
+  pendingUseIdbKey = false;
   activePassphrase = null;
   activeIdbKey = null;
+  clearCachedPassphraseKey();
+  dirtyVersion = 0;
+  persistedVersion = 0;
   dbLoadingPromise = null;
   if (db) {
     db.close?.();
@@ -363,35 +437,73 @@ export async function closeSqliteStore(): Promise<void> {
 
 function schedulePersist() {
   if ((!activePassphrase && !activeIdbKey) || typeof localStorage === 'undefined') return;
-  if (persistTimer) clearTimeout(persistTimer);
+  if (dirtyVersion <= persistedVersion) return;
+  cancelScheduledPersist();
   pendingPassphrase = activePassphrase;
   pendingUseIdbKey = Boolean(activeIdbKey);
   persistTimer = setTimeout(() => {
-    void flushPendingPersist();
-  }, 250);
+    persistTimer = null;
+    if (dirtyVersion <= persistedVersion) return;
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      persistIdleHandle = window.requestIdleCallback(
+        () => {
+          persistIdleHandle = null;
+          void flushPendingPersist();
+        },
+        { timeout: PERSIST_IDLE_TIMEOUT_MS },
+      );
+    } else {
+      void flushPendingPersist();
+    }
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+function markDirtyAndSchedulePersist(): void {
+  dirtyVersion += 1;
+  schedulePersist();
 }
 
 /**
  * Immediately writes any debounced change and awaits any in-flight persist.
- * Called on vault lock and on `pagehide` so a write inside the debounce window
- * or mid-PBKDF2 is not lost before the DB closes.
+ * Skips redundant serialization when no dirty mutations exist since the last
+ * persist. Called on vault lock, tab hide, and `pagehide` so writes inside the
+ * debounce window are never lost before unload or DB close.
  */
 export async function flushPendingPersist(): Promise<void> {
-  if (persistTimer) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
-  while (activePersistPromise || pendingPassphrase || pendingUseIdbKey) {
+  cancelScheduledPersist();
+  let lastAttemptedVersion = -1;
+  while (
+    activePersistPromise ||
+    (dirtyVersion > persistedVersion && dirtyVersion > lastAttemptedVersion)
+  ) {
     if (activePersistPromise) {
       await activePersistPromise;
       continue;
     }
-    const passphrase = pendingPassphrase;
-    const useIdbKey = pendingUseIdbKey;
+    if (!db || typeof localStorage === 'undefined') {
+      pendingPassphrase = null;
+      pendingUseIdbKey = false;
+      break;
+    }
+    const passphrase = pendingPassphrase ?? activePassphrase;
+    const useIdbKey = pendingUseIdbKey || Boolean(activeIdbKey);
     pendingPassphrase = null;
     pendingUseIdbKey = false;
     if (!passphrase && !useIdbKey) break;
-    activePersistPromise = persistToStorage(passphrase, useIdbKey ? activeIdbKey : null)
+
+    const targetVersion = dirtyVersion;
+    lastAttemptedVersion = targetVersion;
+    const myClearGen = clearGeneration;
+    activePersistPromise = persistToStorage(
+      passphrase,
+      useIdbKey ? activeIdbKey : null,
+      myClearGen,
+    )
+      .then((wrote) => {
+        if (wrote && myClearGen === clearGeneration) {
+          persistedVersion = Math.max(persistedVersion, targetVersion);
+        }
+      })
       .catch(() => {
         // Persist failures must not crash lock/unload paths.
       })
@@ -402,10 +514,29 @@ export async function flushPendingPersist(): Promise<void> {
   }
 }
 
+/**
+ * Deterministic alias for `flushPendingPersist()` used by reload/lifecycle callers.
+ */
+export async function flushSqliteStore(): Promise<void> {
+  return flushPendingPersist();
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
-    void flushPendingPersist();
+    if (dirtyVersion > persistedVersion || activePersistPromise) {
+      void flushPendingPersist();
+    }
   });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        (dirtyVersion > persistedVersion || activePersistPromise)
+      ) {
+        void flushPendingPersist();
+      }
+    });
+  }
 }
 
 export interface StoredChat {
@@ -462,7 +593,7 @@ export async function saveChat(chat: StoredChat): Promise<void> {
       chat.blocked ? 1 : 0,
     ]
   );
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }
 
 export async function getChats(): Promise<StoredChat[]> {
@@ -493,13 +624,19 @@ export async function deleteChat(chatId: string): Promise<void> {
   const database = await requireDb();
   database.run("DELETE FROM messages WHERE chat_id = ?", [chatId]);
   database.run("DELETE FROM chats WHERE id = ?", [chatId]);
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }
 
 export async function deleteMessagesForChat(chatId: string): Promise<void> {
   const database = await requireDb();
   database.run("DELETE FROM messages WHERE chat_id = ?", [chatId]);
-  schedulePersist();
+  markDirtyAndSchedulePersist();
+}
+
+export async function deleteMessage(id: string): Promise<void> {
+  const database = await requireDb();
+  database.run("DELETE FROM messages WHERE id = ?", [id]);
+  markDirtyAndSchedulePersist();
 }
 
 export interface StoredSession {
@@ -524,7 +661,7 @@ export async function saveSession(session: StoredSession): Promise<void> {
       session.receiveCounter,
     ]
   );
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }
 
 export async function getSession(id: string): Promise<StoredSession | null> {
@@ -550,7 +687,7 @@ export async function getSession(id: string): Promise<StoredSession | null> {
 export async function deleteSession(id: string): Promise<void> {
   const database = await requireDb();
   database.run("DELETE FROM sessions WHERE id = ?", [id]);
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }
 
 export async function saveMessage(message: StoredMessage): Promise<void> {
@@ -571,7 +708,7 @@ export async function saveMessage(message: StoredMessage): Promise<void> {
       message.readAt ?? 0,
     ]
   );
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }
 
 export async function getMessagesForChat(chatId: string): Promise<StoredMessage[]> {
@@ -596,14 +733,15 @@ export async function getMessagesForChat(chatId: string): Promise<StoredMessage[
 
 export async function clearStore(): Promise<void> {
   storeGeneration += 1;
-  if (persistTimer) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
+  clearGeneration += 1;
+  cancelScheduledPersist();
   pendingPassphrase = null;
   pendingUseIdbKey = false;
   activePassphrase = null;
   activeIdbKey = null;
+  clearCachedPassphraseKey();
+  dirtyVersion = 0;
+  persistedVersion = 0;
   dbLoadingPromise = null;
   if (db) {
     db.run("DELETE FROM chats; DELETE FROM messages; DELETE FROM sessions; DELETE FROM contacts; DELETE FROM notes;");
@@ -643,7 +781,7 @@ export async function saveNote(note: Note): Promise<void> {
       note.shareIdBlock,
     ]
   );
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }
 
 export async function getNotes(): Promise<Note[]> {
@@ -666,5 +804,5 @@ export async function getNotes(): Promise<Note[]> {
 export async function deleteNote(id: string): Promise<void> {
   const database = await requireDb();
   database.run("DELETE FROM notes WHERE id = ?", [id]);
-  schedulePersist();
+  markDirtyAndSchedulePersist();
 }

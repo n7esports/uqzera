@@ -2,6 +2,7 @@
 
 import { useRef, useState, type ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
+import QRCode from "qrcode";
 import BoxQRCode from "../icons/BoxQRCode";
 import IconCheck from "../icons/IconCheck";
 import IconCopy from "../icons/IconCopy";
@@ -187,6 +188,139 @@ export default function AccountSettings({
     setConfirmResetOpen(false);
     notify("Local profile and vault reset", "info");
     router.replace("/chats");
+  };
+
+  const handleDownloadIdentityCard = () => {
+    if (!shareId || typeof document === "undefined") return;
+    try {
+      const width = 640;
+      const height = 820;
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      // Obsidian & Emerald identity card
+      ctx.fillStyle = "#080C14";
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.strokeStyle = "rgba(16, 185, 129, 0.35)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(24, 24, width - 48, height - 48, 28);
+      ctx.stroke();
+
+      ctx.font = "700 26px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#F3F4F6";
+      ctx.fillText("UQZERA", width / 2, 82);
+
+      ctx.font = "600 28px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = "#F3F4F6";
+      const safeName = (displayName?.trim() || "UQZERA User").slice(0, 32);
+      ctx.fillText(safeName, width / 2, 134);
+
+      ctx.font = "500 14px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#10B981";
+      ctx.fillText("END-TO-END ENCRYPTED IDENTITY", width / 2, 164);
+
+      const qrBoxSize = 420;
+      const qrBoxX = (width - qrBoxSize) / 2;
+      const qrBoxY = 196;
+      ctx.fillStyle = "#0B1219";
+      ctx.beginPath();
+      ctx.roundRect(qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 24);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(16, 185, 129, 0.4)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const qr = QRCode.create(shareId, { errorCorrectionLevel: "H" });
+      const count = qr.modules.size;
+      const pad = 30;
+      const drawSize = qrBoxSize - pad * 2;
+      const cell = drawSize / count;
+      const centerStart = Math.floor(count * 0.4);
+      const centerEnd = Math.ceil(count * 0.6);
+
+      ctx.fillStyle = "#10B981";
+      for (let r = 0; r < count; r += 1) {
+        for (let c = 0; c < count; c += 1) {
+          if (r >= centerStart && r < centerEnd && c >= centerStart && c < centerEnd) {
+            continue;
+          }
+          if (qr.modules.get(r, c)) {
+            const x = qrBoxX + pad + c * cell;
+            const y = qrBoxY + pad + r * cell;
+            ctx.beginPath();
+            ctx.roundRect(
+              x + 0.5,
+              y + 0.5,
+              Math.max(1, cell - 1),
+              Math.max(1, cell - 1),
+              Math.max(1, cell * 0.28),
+            );
+            ctx.fill();
+          }
+        }
+      }
+
+      const cutoutSize = 76;
+      const cx = width / 2;
+      const cy = qrBoxY + qrBoxSize / 2;
+      ctx.fillStyle = "#0B1219";
+      ctx.beginPath();
+      ctx.roundRect(cx - cutoutSize / 2, cy - cutoutSize / 2, cutoutSize, cutoutSize, 18);
+      ctx.fill();
+      ctx.strokeStyle = "#10B981";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.strokeStyle = "#10B981";
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.arc(cx - 10, cy, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + 20, cy);
+      ctx.moveTo(cx + 12, cy);
+      ctx.lineTo(cx + 12, cy + 8);
+      ctx.moveTo(cx + 19, cy);
+      ctx.lineTo(cx + 19, cy + 7);
+      ctx.stroke();
+
+      const shortPrefix = `${shareId.slice(0, 26)}...${shareId.slice(-10)}`;
+      ctx.fillStyle = "#121824";
+      ctx.beginPath();
+      ctx.roundRect(56, 650, width - 112, 64, 14);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.font = "500 16px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#F3F4F6";
+      ctx.fillText(shortPrefix, width / 2, 688);
+
+      ctx.font = "400 13px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = "#9CA3AF";
+      ctx.fillText("Scan to verify X25519 + Ed25519 keys · Zero server storage", width / 2, 756);
+
+      const url = canvas.toDataURL("image/png");
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `uqzera-identity-card-${safeName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "user"}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      notify("Identity Card PNG downloaded", "success");
+    } catch {
+      notify("Could not generate Identity Card PNG", "warning");
+    }
   };
 
   return (
@@ -438,18 +572,32 @@ export default function AccountSettings({
                   {copiedId ? <IconCheck size={14} /> : <IconCopy size={14} />}
                   {copiedId ? "Copied" : "Copy Share ID"}
                 </button>
+                <button
+                  type="button"
+                  data-testid="download-identity-card"
+                  onClick={handleDownloadIdentityCard}
+                  className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition hover:opacity-90"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <IconDownload size={14} />
+                  Download Identity Card (PNG)
+                </button>
               </div>
             </div>
 
             {showQr && (
-              <div
-                className="flex shrink-0 items-center justify-center rounded-2xl border p-2"
-                style={{
-                  backgroundColor: "var(--canvas)",
-                  borderColor: "var(--border)",
-                }}
-              >
-                <BoxQRCode payload={shareId} size={144} />
+              <div className="flex shrink-0 flex-col items-center gap-1.5">
+                <BoxQRCode payload={shareId} size={164} />
+                <span
+                  className="font-mono text-[10px] uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Scan to add · EC-H
+                </span>
               </div>
             )}
           </div>

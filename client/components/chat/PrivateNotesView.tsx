@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Bold,
   Check,
   CheckSquare,
@@ -234,7 +235,7 @@ export default function PrivateNotesView() {
   const handleSave = () => {
     if (!currentNote) return;
     void updateNote(currentNote.id, { title, body, isDraft: false });
-    setStatusMessage("Saved to local SQLite vault");
+    setStatusMessage("Note saved locally");
   };
 
   const handleDelete = () => {
@@ -549,7 +550,9 @@ export default function PrivateNotesView() {
 
       {!currentNote ? (
         /* Right Canvas Empty State */
-        <div className={`flex h-full w-full flex-col items-center justify-center p-8 text-center ${canvasBg}`}>
+        <div
+          className={`flex h-full w-full flex-col items-center justify-center p-8 text-center ${canvasBg} uqz-fade-slide-in`}
+        >
           <div
             className={`mb-5 flex h-14 w-14 items-center justify-center rounded-xl border ${borderColor} ${surfaceBg}`}
           >
@@ -605,7 +608,9 @@ export default function PrivateNotesView() {
           )}
 
           {showFolderPanel && (
-            <div className={`mt-6 w-full max-w-sm rounded-xl border ${borderColor} ${surfaceBg} p-4 text-left`}>
+            <div
+              className={`mt-6 w-full max-w-sm rounded-xl border ${borderColor} ${surfaceBg} p-4 text-left uqz-menu-pop`}
+            >
               <div className="mb-3 flex items-center justify-between">
                 <span className={`flex items-center gap-1.5 text-xs font-semibold ${textPrimary}`}>
                   <Folder className={`h-3.5 w-3.5 ${accentText}`} />
@@ -615,7 +620,7 @@ export default function PrivateNotesView() {
                   type="button"
                   aria-label="Close folder manager"
                   onClick={() => setShowFolderPanel(false)}
-                  className={`rounded p-0.5 ${textMuted} ${hoverBg}`}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent ${textMuted} ${hoverBg} active:scale-95 transition-[background-color,transform] duration-150`}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -663,7 +668,9 @@ export default function PrivateNotesView() {
           )}
 
           {showExportPanel && (
-            <div className={`mt-6 w-full max-w-sm rounded-xl border ${borderColor} ${surfaceBg} p-4 text-left`}>
+            <div
+              className={`mt-6 w-full max-w-sm rounded-xl border ${borderColor} ${surfaceBg} p-4 text-left uqz-menu-pop`}
+            >
               <div className="mb-3 flex items-center justify-between">
                 <span className={`flex items-center gap-1.5 text-xs font-semibold ${textPrimary}`}>
                   <Download className={`h-3.5 w-3.5 ${accentText}`} />
@@ -673,7 +680,7 @@ export default function PrivateNotesView() {
                   type="button"
                   aria-label="Close export options"
                   onClick={() => setShowExportPanel(false)}
-                  className={`rounded p-0.5 ${textMuted} ${hoverBg}`}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent ${textMuted} ${hoverBg} active:scale-95 transition-[background-color,transform] duration-150`}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -707,12 +714,24 @@ export default function PrivateNotesView() {
             { label: "New note", onClick: () => void createNote("", "", true) },
           ]}
         >
-          <div className={`flex h-full min-h-0 min-w-0 flex-1 flex-col ${canvasBg}`}>
+          <div
+            key={currentNote.id}
+            className={`flex h-full min-h-0 min-w-0 flex-1 flex-col ${canvasBg} uqz-panel-slide-in`}
+          >
             {/* Top Bar */}
             <div
-              className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b ${borderColor} ${barBg} px-5 py-3`}
+              className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b ${borderColor} ${barBg} px-3 py-2.5 md:px-5`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="notes-back"
+                  aria-label="Back to notes list"
+                  onClick={() => setActiveNoteId(null)}
+                  className={`inline-flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} hover:text-[var(--text-primary)] ${hoverBg} active:scale-95 transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60`}
+                >
+                  <ArrowLeft className="h-5 w-5" strokeWidth={1.85} />
+                </button>
                 <button
                   type="button"
                   onClick={() => setEditMode((v) => !v)}
@@ -794,12 +813,21 @@ export default function PrivateNotesView() {
                   <Save className="h-3.5 w-3.5" />
                   Save
                 </button>
+                <button
+                  type="button"
+                  data-testid="notes-close"
+                  aria-label="Close note"
+                  onClick={() => setActiveNoteId(null)}
+                  className={`inline-flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-full border-0 bg-transparent ${textSecondary} hover:text-[var(--text-primary)] ${hoverBg} active:scale-95 transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60`}
+                >
+                  <X className="h-5 w-5" strokeWidth={2} />
+                </button>
               </div>
             </div>
 
             {showExportPanel && (
               <div
-                className={`flex shrink-0 items-center justify-between gap-2 border-b ${borderColor} ${surfaceBg} px-5 py-2 text-xs`}
+                className={`flex shrink-0 items-center justify-between gap-2 border-b ${borderColor} ${surfaceBg} px-5 py-2 text-xs uqz-menu-pop`}
               >
                 <span className={textSecondary}>Export active note as:</span>
                 <div className="flex items-center gap-2">
@@ -821,7 +849,7 @@ export default function PrivateNotesView() {
                     type="button"
                     aria-label="Close export bar"
                     onClick={() => setShowExportPanel(false)}
-                    className={textMuted}
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-full border-0 bg-transparent ${textMuted} ${hoverBg} active:scale-95`}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -881,21 +909,14 @@ export default function PrivateNotesView() {
                 <Copy className="h-3.5 w-3.5" />
                 Copy
               </button>
-              <div className="ml-auto flex items-center gap-2">
-                {statusMessage && (
+              {statusMessage && (
+                <div className="ml-auto flex items-center gap-2">
                   <span className={`inline-flex items-center gap-1 font-mono text-[11px] ${accentText}`}>
                     <Check className="h-3 w-3" />
                     {statusMessage}
                   </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActiveNoteId(null)}
-                  className={`rounded-md px-2 py-1 text-xs ${textMuted} ${hoverBg}`}
-                >
-                  Close
-                </button>
-              </div>
+                </div>
+              )}
             </div>
 
             {/* Editor / Preview Area */}
@@ -930,7 +951,7 @@ export default function PrivateNotesView() {
             >
               <span className="flex items-center gap-1.5">
                 <Lock className={`h-3 w-3 ${accentText}`} aria-hidden="true" />
-                AES-256-GCM Local SQLite
+                AES-256-GCM Encrypted Locally
               </span>
               <span>
                 {words} words · {body.length} chars ·{" "}

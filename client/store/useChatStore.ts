@@ -2,8 +2,8 @@
 
 import { create } from "zustand";
 import { useVaultStore, registerMemoryKeyCleanup } from "./useVaultStore";
-import { useSettingsStore } from "./useSettingsStore";
-import { type ChatSummary, type MessageStatus, type InnerPayload, type MessageAttachment, type MessageReplyRef, type PendingRequest, type Channel, type DeviceSession, type ToastNotification, type Note } from "../types";
+import { DEFAULT_TTL_SECONDS, useSettingsStore } from "./useSettingsStore";
+import { type ChatMessage, type ChatSummary, type MessageStatus, type InnerPayload, type MessageAttachment, type MessageReplyRef, type PendingRequest, type Channel, type DeviceSession, type ToastNotification, type Note } from "../types";
 import * as sqliteStore from "../lib/sqliteStore";
 import { getRelayUrl } from "../lib/contracts/relayClient";
 import {
@@ -22,9 +22,23 @@ import {
 } from "../lib/protocol";
 import { transportManager } from "../lib/transport";
 import { EncryptedOutbox } from "../lib/outbox";
+import { filterExpiredMessages } from "../lib/portableBackup";
 
 // Re-export types for use by other components
-export type { ChatSummary, MessageStatus, MessageReplyRef, PendingRequest, InnerPayload, MessageAttachment };
+export type { ChatMessage, ChatSummary, MessageStatus, MessageReplyRef, PendingRequest, InnerPayload, MessageAttachment };
+
+export const SANDBOX_CHAT_ID = "sandbox-demo";
+export const SANDBOX_SEEDED_STORAGE_KEY = "uqzera.sandbox.seeded";
+const SANDBOX_PUBKEY = "uqz1.sandbox.local.demo";
+const SANDBOX_SEED_MSG_1_ID = "sandbox-seed-1";
+const SANDBOX_SEED_MSG_2_ID = "sandbox-seed-2";
+const SANDBOX_SEED_MSG_3_ID = "sandbox-seed-3";
+
+export function isSandboxChat(
+  chat: Pick<ChatSummary, "id"> | null | undefined,
+): boolean {
+  return Boolean(chat && chat.id === SANDBOX_CHAT_ID);
+}
 
 export interface ChatState {
   activeChatId: string | null;
@@ -77,6 +91,7 @@ export interface ChatState {
   loadChats: () => Promise<void>;
   deleteChat: (chatId: string) => Promise<void>;
   markAsRead: (chatId: string) => Promise<void>;
+  markAllAsRead: () => Promise<void>;
   ensurePrivateNotes: () => Promise<ChatSummary>;
   updateChat: (chatId: string, patch: Partial<ChatSummary>) => Promise<ChatSummary | null>;
   clearChatMessages: (chatId: string) => Promise<void>;
@@ -85,6 +100,7 @@ export interface ChatState {
   toggleMessageStar: (chatId: string, messageId: string) => void;
   deleteMessage: (chatId: string, messageId: string, scope: "me" | "everyone") => void;
   deleteMessages: (chatId: string, messageIds: string[]) => void;
+  purgeExpiredMessages: (days: number) => Promise<number>;
 
   // Notes actions
   notes: Note[];
@@ -102,6 +118,152 @@ const DEFAULT_SETTINGS_RELAY = "wss://relay.uqzera.net";
 let chatServicesStarted = false;
 let transportStartedForKey: string | null = null;
 let activeOutbox: EncryptedOutbox | null = null;
+const sandboxTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function scheduleSandboxTimer(callback: () => void, delayMs: number): void {
+  const timer = setTimeout(() => {
+    sandboxTimers.delete(timer);
+    callback();
+  }, delayMs);
+  sandboxTimers.add(timer);
+}
+
+function clearSandboxTimers(): void {
+  for (const timer of sandboxTimers) {
+    clearTimeout(timer);
+  }
+  sandboxTimers.clear();
+}
+
+function readSandboxSeededFlag(): boolean {
+  if (typeof localStorage === "undefined") return false;
+  try {
+    return localStorage.getItem(SANDBOX_SEEDED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markSandboxSeededFlag(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SANDBOX_SEEDED_STORAGE_KEY, "1");
+  } catch {
+    // Ignore storage quota or restricted-context failures
+  }
+}
+
+function buildSandboxSeed(now: number): {
+  chat: ChatSummary;
+  messages: ChatMessage[];
+} {
+  const msg1Content =
+    "Welcome to UQZERA Sandbox. Test replies, reactions, pinning, swipe actions, and light/dark themes locally without needing a second device.";
+  const msg2Content =
+    "Does anything sent in this demo conversation leave my device?";
+  const msg3Content =
+    "Nothing leaves your device. Sandbox messages stay 100% local in your encrypted SQLite store, while real contacts use full X25519 + Ed25519 end-to-end encryption over the relay. Try long-pressing a message or sending a reply below.";
+
+  const chat: ChatSummary = {
+    id: SANDBOX_CHAT_ID,
+    recipientPubKey: SANDBOX_PUBKEY,
+    peerSigningPubKey: "",
+    alias: "UQZERA Sandbox",
+    unreadCount: 1,
+    updatedAt: now - 60_000,
+    kind: "system",
+    pinned: false,
+  };
+
+  const messages: ChatMessage[] = [
+    {
+      id: SANDBOX_SEED_MSG_1_ID,
+      chatId: SANDBOX_CHAT_ID,
+      senderPubKey: SANDBOX_PUBKEY,
+      content: msg1Content,
+      type: "text",
+      status: "read",
+      timestamp: now - 180_000,
+      outgoing: false,
+      reactions: ["👍"],
+    },
+    {
+      id: SANDBOX_SEED_MSG_2_ID,
+      chatId: SANDBOX_CHAT_ID,
+      senderPubKey: "local-user",
+      content: msg2Content,
+      type: "text",
+      status: "read",
+      timestamp: now - 120_000,
+      outgoing: true,
+      replyTo: {
+        id: SANDBOX_SEED_MSG_1_ID,
+        alias: "UQZERA Sandbox",
+        excerpt: msg1Content,
+      },
+    },
+    {
+      id: SANDBOX_SEED_MSG_3_ID,
+      chatId: SANDBOX_CHAT_ID,
+      senderPubKey: SANDBOX_PUBKEY,
+      content: msg3Content,
+      type: "text",
+      status: "delivered",
+      timestamp: now - 60_000,
+      outgoing: false,
+    },
+  ];
+
+  return { chat, messages };
+}
+
+function hydrateSandboxSeedMetadata(messages: any[]): any[] {
+  const seedMsg1 = messages.find((m) => m.id === SANDBOX_SEED_MSG_1_ID);
+  return messages.map((msg) => {
+    if (msg.id === SANDBOX_SEED_MSG_1_ID && !Array.isArray(msg.reactions)) {
+      return { ...msg, reactions: ["👍"] };
+    }
+    if (msg.id === SANDBOX_SEED_MSG_2_ID && !msg.replyTo) {
+      return {
+        ...msg,
+        replyTo: {
+          id: SANDBOX_SEED_MSG_1_ID,
+          alias: "UQZERA Sandbox",
+          excerpt:
+            seedMsg1?.content ??
+            "Welcome to UQZERA Sandbox. Test replies, reactions, pinning, swipe actions, and light/dark themes locally without needing a second device.",
+        },
+      };
+    }
+    return msg;
+  });
+}
+
+function buildSandboxReply(userText: string, messageCount: number): string {
+  const lower = userText.toLowerCase();
+  if (lower.includes("hello") || lower.includes("hi") || lower.includes("hey")) {
+    return "Hello from UQZERA Sandbox. Your message was stored locally in encrypted SQLite without touching the WebSocket relay.";
+  }
+  if (lower.includes("react") || lower.includes("emoji")) {
+    return "Long-press or right-click any bubble to pop open the blurred focus view and add or toggle reactions.";
+  }
+  if (lower.includes("pin") || lower.includes("star")) {
+    return "You can pin messages to the top banner, star important lines, or swipe left on a chat row to pin and archive threads.";
+  }
+  if (lower.includes("ttl") || lower.includes("disappear") || lower.includes("timer")) {
+    return "Disappearing timers attach a per-message TTL badge directly inside the bubble footer.";
+  }
+  if (lower.includes("note")) {
+    return "Use 'Add text to note' from any message menu to copy its content straight into your local Private Notes.";
+  }
+  const rotatingReplies = [
+    `Received "${userText.slice(0, 64)}${userText.length > 64 ? "..." : ""}" locally. Delivery ticked through sent, delivered, and read with zero relay traffic.`,
+    "Local sandbox reply confirmed. Try swiping left on this chat in the sidebar, filtering by Unread or Pinned, or right-clicking this bubble.",
+    "Everything here persists in your encrypted on-device SQLite store and can be cleared, pinned, archived, or deleted anytime.",
+    "Sandbox echo ready. Real contacts continue using X25519 + Ed25519 end-to-end encryption over the zero-knowledge relay.",
+  ];
+  return rotatingReplies[messageCount % rotatingReplies.length];
+}
 
 function generateId(prefix?: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -145,6 +307,7 @@ function resolveRelayUrl(): string | undefined {
 }
 
 function stopTransport(): void {
+  clearSandboxTimers();
   transportStartedForKey = null;
   activeOutbox?.stop();
   activeOutbox = null;
@@ -542,13 +705,48 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const chats = await sqliteStore.getChats();
       const privateNotesChat = await get().ensurePrivateNotes();
       const notes = await sqliteStore.getNotes();
-      const mergedChats = chats.some((c) => c.id === privateNotesChat.id)
-        ? chats
+      let mergedChats = chats.some((c) => c.id === privateNotesChat.id)
+        ? [...chats]
         : [...chats, privateNotesChat];
+
+      const purgeDays = useSettingsStore.getState().autoPurgeDays;
       const messagesMap: Record<string, any[]> = {};
       for (const chat of mergedChats) {
-        messagesMap[chat.id] = await sqliteStore.getMessagesForChat(chat.id);
+        const storedMsgs = await sqliteStore.getMessagesForChat(chat.id);
+        const hydrated = isSandboxChat(chat)
+          ? hydrateSandboxSeedMetadata(storedMsgs)
+          : storedMsgs;
+        if (purgeDays > 0 && !isSandboxChat(chat)) {
+          const { kept, removedCount } = filterExpiredMessages(hydrated, purgeDays);
+          messagesMap[chat.id] = kept;
+          if (removedCount > 0) {
+            const keptIds = new Set(kept.map((m: ChatMessage) => m.id));
+            for (const msg of hydrated) {
+              if (!keptIds.has(msg.id)) {
+                void sqliteStore.deleteMessage(msg.id).catch(() => {});
+              }
+            }
+          }
+        } else {
+          messagesMap[chat.id] = hydrated;
+        }
       }
+
+      // Seed built-in UQZERA Sandbox demo conversation once on first initialization.
+      const hasSandbox = mergedChats.some((c) => c.id === SANDBOX_CHAT_ID);
+      if (hasSandbox) {
+        markSandboxSeededFlag();
+      } else if (!readSandboxSeededFlag()) {
+        const seeded = buildSandboxSeed(Date.now());
+        await sqliteStore.saveChat(seeded.chat);
+        for (const msg of seeded.messages) {
+          await sqliteStore.saveMessage(msg as any);
+        }
+        markSandboxSeededFlag();
+        mergedChats = [seeded.chat, ...mergedChats];
+        messagesMap[SANDBOX_CHAT_ID] = seeded.messages;
+      }
+
       set({ chats: mergedChats, messagesMap, notes, searchQuery: "", isLoading: false, error: null });
     } catch (error) {
       set({
@@ -559,49 +757,168 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   addContact: async (alias: string, recipientPubKey: string, peerSigningPubKey?: string) => {
-    set({ isLoading: true, error: null });
+    const defaultTtlPreset = useSettingsStore.getState().defaultTtl;
+    const defaultDisappearingMs = (DEFAULT_TTL_SECONDS[defaultTtlPreset] ?? 0) * 1000;
+    const newChat: ChatSummary = {
+      id: generateId("chat"),
+      recipientPubKey,
+      peerSigningPubKey: peerSigningPubKey ?? "", // Pinned from share key or first verified envelope
+      alias,
+      unreadCount: 0,
+      updatedAt: Date.now(),
+      kind: "direct",
+      pinned: false,
+      ...(defaultDisappearingMs > 0 ? { disappearingMs: defaultDisappearingMs } : {}),
+    };
+
+    // Optimistic insert so contact appears immediately
+    set((state) => ({ chats: [...state.chats, newChat], error: null }));
+
     try {
       await initVaultSqlite();
-      const newChat: ChatSummary = {
-        id: generateId("chat"),
-        recipientPubKey,
-        peerSigningPubKey: peerSigningPubKey ?? "", // Pinned from share key or first verified envelope
-        alias,
-        unreadCount: 0,
-        updatedAt: Date.now(),
-        kind: "direct",
-        pinned: false,
-      };
-
       await sqliteStore.saveChat(newChat);
-      set((state) => ({ chats: [...state.chats, newChat], isLoading: false }));
       return newChat;
     } catch (error) {
-      set({
+      set((state) => ({
+        chats: state.chats.filter((c) => c.id !== newChat.id),
         error: error instanceof Error ? error.message : "Failed to add chat",
-        isLoading: false
-      });
+      }));
       throw error;
     }
   },
 
   sendMessage: async (chatId: string, message: { content: string; attachment?: MessageAttachment }) => {
-    set({ error: null });
-    try {
-      await initVaultSqlite();
-      const store = useChatStore.getState();
-      const chat = store.chats.find(c => c.id === chatId);
-      if (!chat) {
-        throw new Error("Chat not found");
+    const store = get();
+    const chat = store.chats.find((c) => c.id === chatId);
+    if (!chat) {
+      const notFoundError = new Error("Chat not found");
+      set({ error: notFoundError.message });
+      throw notFoundError;
+    }
+
+    const { identity } = useVaultStore.getState();
+    const messageId = generateMessageId();
+    const timestamp = Date.now();
+    const sandbox = isSandboxChat(chat);
+    const recipientPubKeyBytes =
+      !sandbox && chat.kind === "direct" ? tryDecode32ByteKey(chat.recipientPubKey) : null;
+
+    let status: MessageStatus = recipientPubKeyBytes && identity ? "queued" : "sent";
+    const activeReply = store.replyTo;
+    const activeEphemeralTtl = store.ephemeralTtl;
+
+    const newMessage: ChatMessage = {
+      id: messageId,
+      chatId,
+      senderPubKey: identity ? encodeBytes(identity.signingPublicKey) : sandbox ? "local-user" : "",
+      content: message.content,
+      type: message.attachment ? "attachment" : "text",
+      status,
+      timestamp,
+      outgoing: true,
+      ...(message.attachment ? { attachment: message.attachment } : {}),
+      ...(activeEphemeralTtl > 0 ? { ephemeralTimer: activeEphemeralTtl } : {}),
+      ...(activeReply ? { replyTo: activeReply } : {}),
+    };
+
+    const updatedChat: ChatSummary = { ...chat, updatedAt: timestamp };
+
+    // Optimistic immediate UI update before touching SQLite or transport
+    set((state) => ({
+      error: null,
+      chats: state.chats.map((c) => (c.id === chatId ? updatedChat : c)),
+      messagesMap: {
+        ...state.messagesMap,
+        [chatId]: [...(state.messagesMap[chatId] || []), newMessage],
+      },
+      replyTo: null,
+    }));
+
+    // Sandbox demo flow: 100% local, never touches transportManager or activeOutbox
+    if (sandbox) {
+      try {
+        await initVaultSqlite();
+        await sqliteStore.saveMessage(newMessage as any);
+        await sqliteStore.saveChat(updatedChat);
+      } catch (error) {
+        set({
+          error: error instanceof Error ? error.message : "Failed to save sandbox message",
+        });
+        throw error;
       }
 
-      const { identity } = useVaultStore.getState();
-      const messageId = generateMessageId();
-      const timestamp = Date.now();
-      let status: MessageStatus = "sent";
+      const updateSandboxMsgStatus = (nextStatus: MessageStatus) => {
+        const current = get();
+        const list = current.messagesMap[SANDBOX_CHAT_ID];
+        if (!list || !current.chats.some((c) => c.id === SANDBOX_CHAT_ID)) return;
+        const target = list.find((m) => m.id === messageId);
+        if (!target) return;
+        const updatedMsg = { ...target, status: nextStatus };
+        set((state) => ({
+          messagesMap: {
+            ...state.messagesMap,
+            [SANDBOX_CHAT_ID]: (state.messagesMap[SANDBOX_CHAT_ID] || []).map((m) =>
+              m.id === messageId ? updatedMsg : m,
+            ),
+          },
+        }));
+        void sqliteStore.saveMessage(updatedMsg as any).catch(() => {});
+      };
 
-      const recipientPubKeyBytes =
-        chat.kind === "direct" ? tryDecode32ByteKey(chat.recipientPubKey) : null;
+      scheduleSandboxTimer(() => {
+        updateSandboxMsgStatus("delivered");
+      }, 220);
+
+      scheduleSandboxTimer(() => {
+        updateSandboxMsgStatus("read");
+        if (!get().chats.some((c) => c.id === SANDBOX_CHAT_ID)) return;
+        if (useSettingsStore.getState().typingIndicators) {
+          get().setTyping(SANDBOX_CHAT_ID, true);
+        }
+      }, 460);
+
+      scheduleSandboxTimer(() => {
+        const current = get();
+        current.setTyping(SANDBOX_CHAT_ID, false);
+        const liveChat = current.chats.find((c) => c.id === SANDBOX_CHAT_ID);
+        if (!liveChat) return;
+
+        const existingList = current.messagesMap[SANDBOX_CHAT_ID] || [];
+        const replyTs = Date.now();
+        const replyMsg: ChatMessage = {
+          id: generateMessageId(),
+          chatId: SANDBOX_CHAT_ID,
+          senderPubKey: SANDBOX_PUBKEY,
+          content: buildSandboxReply(message.content, existingList.length),
+          type: "text",
+          status: "delivered",
+          timestamp: replyTs,
+          outgoing: false,
+        };
+        const isActive = current.activeChatId === SANDBOX_CHAT_ID;
+        const nextSandboxChat: ChatSummary = {
+          ...liveChat,
+          updatedAt: replyTs,
+          unreadCount: isActive ? 0 : liveChat.unreadCount + 1,
+        };
+
+        set((state) => ({
+          chats: state.chats.map((c) => (c.id === SANDBOX_CHAT_ID ? nextSandboxChat : c)),
+          messagesMap: {
+            ...state.messagesMap,
+            [SANDBOX_CHAT_ID]: [...(state.messagesMap[SANDBOX_CHAT_ID] || []), replyMsg],
+          },
+        }));
+
+        void sqliteStore.saveMessage(replyMsg as any).catch(() => {});
+        void sqliteStore.saveChat(nextSandboxChat).catch(() => {});
+      }, 1560);
+
+      return;
+    }
+
+    try {
+      await initVaultSqlite();
 
       if (recipientPubKeyBytes && identity) {
         let messageKey: Uint8Array | undefined;
@@ -610,11 +927,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         let nextSendChainKey: Uint8Array | undefined;
         try {
           const validEphemeral =
-            store.ephemeralTtl > 0 &&
+            activeEphemeralTtl > 0 &&
             EPHEMERAL_TIMERS.includes(
-              store.ephemeralTtl as (typeof EPHEMERAL_TIMERS)[number],
+              activeEphemeralTtl as (typeof EPHEMERAL_TIMERS)[number],
             )
-              ? store.ephemeralTtl
+              ? activeEphemeralTtl
               : undefined;
 
           const storedSession = await sqliteStore.getSession(chat.id);
@@ -697,31 +1014,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
         recipientPubKeyBytes?.fill(0);
       }
 
-      const newMessage = {
-        id: messageId,
-        chatId,
-        senderPubKey: identity ? encodeBytes(identity.signingPublicKey) : "",
-        content: message.content,
-        type: message.attachment ? "attachment" as const : "text" as const,
-        status,
-        timestamp,
-        outgoing: true,
-        attachment: message.attachment,
-        ...(store.ephemeralTtl > 0 ? { ephemeralTimer: store.ephemeralTtl } : {}),
-        ...(store.replyTo ? { replyTo: store.replyTo } : {}),
-      };
+      const finalMessage: ChatMessage =
+        status === newMessage.status ? newMessage : { ...newMessage, status };
 
-      await sqliteStore.saveMessage(newMessage as any);
-      const updatedChat: ChatSummary = { ...chat, updatedAt: timestamp };
+      if (finalMessage.status !== newMessage.status) {
+        set((state) => ({
+          messagesMap: {
+            ...state.messagesMap,
+            [chatId]: (state.messagesMap[chatId] || []).map((m) =>
+              m.id === messageId ? finalMessage : m,
+            ),
+          },
+        }));
+      }
+
+      await sqliteStore.saveMessage(finalMessage as any);
       await sqliteStore.saveChat(updatedChat);
-      set((state) => ({
-        chats: state.chats.map((c) => (c.id === chatId ? updatedChat : c)),
-        messagesMap: {
-          ...state.messagesMap,
-          [chatId]: [...(state.messagesMap[chatId] || []), newMessage],
-        },
-        replyTo: null,
-      }));
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : "Failed to send message",
@@ -731,33 +1039,64 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   deleteChat: async (chatId: string) => {
-    set({ isLoading: true, error: null });
+    const prevState = get();
+    const prevChats = prevState.chats;
+    const prevMessagesMap = prevState.messagesMap;
+    const prevActiveChatId = prevState.activeChatId;
+
+    if (chatId === SANDBOX_CHAT_ID) {
+      markSandboxSeededFlag();
+      clearSandboxTimers();
+    }
+
+    // Optimistic delete
+    set((state) => {
+      const newMessagesMap = { ...state.messagesMap };
+      delete newMessagesMap[chatId];
+      const peerTypingByChat = { ...state.peerTypingByChat };
+      delete peerTypingByChat[chatId];
+
+      return {
+        chats: state.chats.filter((c) => c.id !== chatId),
+        messagesMap: newMessagesMap,
+        peerTypingByChat,
+        activeChatId: state.activeChatId === chatId ? null : state.activeChatId,
+        error: null,
+      };
+    });
+
     try {
       await initVaultSqlite();
       await sqliteStore.deleteChat(chatId);
       await sqliteStore.deleteSession(chatId);
-
-      set((state) => {
-        const newMessagesMap = { ...state.messagesMap };
-        delete newMessagesMap[chatId];
-
-        return {
-          chats: state.chats.filter(c => c.id !== chatId),
-          messagesMap: newMessagesMap,
-          activeChatId: state.activeChatId === chatId ? null : state.activeChatId,
-          isLoading: false,
-        };
-      });
     } catch (error) {
       set({
+        chats: prevChats,
+        messagesMap: prevMessagesMap,
+        activeChatId: prevActiveChatId,
         error: error instanceof Error ? error.message : "Failed to delete chat",
-        isLoading: false
       });
       throw error;
     }
   },
 
-  setActiveChat: (chatId) => set({ activeChatId: chatId }),
+  setActiveChat: (chatId) => {
+    const prev = get();
+    const target = chatId ? prev.chats.find((c) => c.id === chatId) : null;
+    if (chatId && target && target.unreadCount > 0) {
+      set((state) => ({
+        activeChatId: chatId,
+        chats: state.chats.map((c) =>
+          c.id === chatId ? { ...c, unreadCount: 0 } : c,
+        ),
+      }));
+      void initVaultSqlite()
+        .then(() => sqliteStore.saveChat({ ...target, unreadCount: 0 }))
+        .catch(() => {});
+    } else {
+      set({ activeChatId: chatId });
+    }
+  },
 
   broadcastTyping: (chatId, isTyping) => {
     set((state) => {
@@ -772,6 +1111,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   setTyping: (chatId, isTyping) => {
+    if (isTyping && !useSettingsStore.getState().typingIndicators) {
+      return;
+    }
     set((state) => {
       const peerTypingByChat = { ...state.peerTypingByChat };
       if (isTyping) {
@@ -784,23 +1126,45 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   markAsRead: async (chatId) => {
-    set({ isLoading: true, error: null });
+    const prevChat = get().chats.find((c) => c.id === chatId);
+    if (prevChat && prevChat.unreadCount !== 0) {
+      set((state) => ({
+        chats: state.chats.map((c) =>
+          c.id === chatId ? { ...c, unreadCount: 0 } : c,
+        ),
+        error: null,
+      }));
+    }
     try {
       await initVaultSqlite();
       const stored = (await sqliteStore.getChats()).find((c) => c.id === chatId);
       if (stored && stored.unreadCount !== 0) {
         await sqliteStore.saveChat({ ...stored, unreadCount: 0 });
       }
-      set((state) => ({
-        chats: state.chats.map((c) =>
-          c.id === chatId ? { ...c, unreadCount: 0 } : c,
-        ),
-        isLoading: false,
-      }));
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : "Failed to mark as read",
-        isLoading: false,
+      });
+    }
+  },
+
+  markAllAsRead: async () => {
+    const unreadChats = get().chats.filter((c) => c.unreadCount > 0);
+    if (unreadChats.length === 0) return;
+
+    set((state) => ({
+      chats: state.chats.map((c) => (c.unreadCount > 0 ? { ...c, unreadCount: 0 } : c)),
+      error: null,
+    }));
+
+    try {
+      await initVaultSqlite();
+      for (const chat of unreadChats) {
+        await sqliteStore.saveChat({ ...chat, unreadCount: 0 });
+      }
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : "Failed to mark all as read",
       });
     }
   },
@@ -843,45 +1207,66 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   updateChat: async (chatId, patch) => {
-    set({ isLoading: true, error: null });
+    const existing = get().chats.find((c) => c.id === chatId) ?? null;
+    const optimisticNext = existing ? { ...existing, ...patch } : null;
+
+    if (optimisticNext) {
+      set((state) => ({
+        chats: state.chats.map((c) => (c.id === chatId ? optimisticNext : c)),
+        error: null,
+      }));
+    }
+
     try {
       await initVaultSqlite();
       const stored = (await sqliteStore.getChats()).find((c) => c.id === chatId);
-      if (!stored) {
-        set({ isLoading: false });
+      const base = stored ?? existing;
+      if (!base) {
         return null;
       }
-      const next = { ...stored, ...patch };
+      const next = { ...base, ...patch };
       await sqliteStore.saveChat(next);
-      set((state) => ({
-        chats: state.chats.map((c) => (c.id === chatId ? { ...c, ...patch } : c)),
-        isLoading: false,
-      }));
       return next;
     } catch (error) {
-      set({
-        error: error instanceof Error ? error.message : "Failed to update chat",
-        isLoading: false
-      });
+      if (existing) {
+        set((state) => ({
+          chats: state.chats.map((c) => (c.id === chatId ? existing : c)),
+          error: error instanceof Error ? error.message : "Failed to update chat",
+        }));
+      } else {
+        set({
+          error: error instanceof Error ? error.message : "Failed to update chat",
+        });
+      }
       throw error;
     }
   },
 
   clearChatMessages: async (chatId) => {
-    set({ isLoading: true, error: null });
+    const prevMessages = get().messagesMap[chatId];
+    if (chatId === SANDBOX_CHAT_ID) {
+      clearSandboxTimers();
+    }
+
+    set((state) => {
+      const messagesMap = { ...state.messagesMap };
+      delete messagesMap[chatId];
+      const peerTypingByChat = { ...state.peerTypingByChat };
+      delete peerTypingByChat[chatId];
+      return { messagesMap, peerTypingByChat, error: null };
+    });
+
     try {
       await initVaultSqlite();
       await sqliteStore.deleteMessagesForChat(chatId);
-      set((state) => {
-        const messagesMap = { ...state.messagesMap };
-        delete messagesMap[chatId];
-        return { messagesMap, isLoading: false };
-      });
     } catch (error) {
-      set({
+      set((state) => ({
+        messagesMap:
+          prevMessages !== undefined
+            ? { ...state.messagesMap, [chatId]: prevMessages }
+            : state.messagesMap,
         error: error instanceof Error ? error.message : "Failed to clear chat messages",
-        isLoading: false,
-      });
+      }));
       throw error;
     }
   },
@@ -962,55 +1347,143 @@ export const useChatStore = create<ChatState>((set, get) => ({
         },
       };
     });
+    for (const id of messageIds) {
+      void sqliteStore.deleteMessage(id).catch(() => {});
+    }
+  },
+
+  purgeExpiredMessages: async (days) => {
+    if (!Number.isFinite(days) || days <= 0) return 0;
+    const state = get();
+    const nextMap: Record<string, ChatMessage[]> = {};
+    const toDeleteIds: string[] = [];
+    let totalRemoved = 0;
+
+    for (const [cid, list] of Object.entries(state.messagesMap)) {
+      if (cid === SANDBOX_CHAT_ID) {
+        nextMap[cid] = list;
+        continue;
+      }
+      const { kept, removedCount } = filterExpiredMessages(list, days);
+      nextMap[cid] = kept;
+      if (removedCount > 0) {
+        totalRemoved += removedCount;
+        const keptIds = new Set(kept.map((m) => m.id));
+        for (const msg of list) {
+          if (!keptIds.has(msg.id)) {
+            toDeleteIds.push(msg.id);
+          }
+        }
+      }
+    }
+
+    if (totalRemoved > 0) {
+      set({ messagesMap: nextMap });
+      for (const id of toDeleteIds) {
+        void sqliteStore.deleteMessage(id).catch(() => {});
+      }
+    }
+    return totalRemoved;
   },
 
   setActiveNoteId: (id) => set({ activeNoteId: id }),
   createNote: async (title, body, isDraft = true) => {
-    if (!(await ensureNotesDb(set))) return;
+    const note: Note = {
+      id: generateId("note"),
+      title,
+      body,
+      snippet: body.slice(0, 120),
+      updatedAt: Date.now(),
+      isDraft,
+      pinned: false,
+      checklist: [],
+      shareIdBlock: '',
+    };
+    const prevActiveNoteId = get().activeNoteId;
+
+    // Optimistic insert
+    set((state) => ({ notes: [note, ...state.notes], activeNoteId: note.id, error: null }));
+
+    if (!(await ensureNotesDb(set))) {
+      set((state) => ({
+        notes: state.notes.filter((n) => n.id !== note.id),
+        activeNoteId: prevActiveNoteId,
+      }));
+      return;
+    }
     try {
-      const note: Note = {
-        id: `note-${Date.now()}`,
-        title,
-        body,
-        snippet: body.slice(0, 120),
-        updatedAt: Date.now(),
-        isDraft,
-        pinned: false,
-        checklist: [],
-        shareIdBlock: '',
-      };
       await sqliteStore.saveNote(note);
-      set((state) => ({ notes: [note, ...state.notes], activeNoteId: note.id }));
     } catch {
-      set({ error: NOTE_KEYS_LOADING_MESSAGE });
+      set((state) => ({
+        notes: state.notes.filter((n) => n.id !== note.id),
+        activeNoteId: prevActiveNoteId,
+        error: NOTE_KEYS_LOADING_MESSAGE,
+      }));
     }
   },
   updateNote: async (id, updates: Partial<Omit<Note, 'id'>>) => {
-    if (!(await ensureNotesDb(set))) return;
-    try {
-      const note = (await sqliteStore.getNotes()).find((n) => n.id === id);
-      if (!note) return;
-      const mappedUpdates: Partial<Note> = { ...updates, updatedAt: Date.now() };
-      if ('title' in updates || 'body' in updates) {
-        mappedUpdates.snippet = (updates.title || updates.body || "").slice(0, 120);
+    const existing = get().notes.find((n) => n.id === id);
+    const mappedUpdates: Partial<Note> = { ...updates, updatedAt: Date.now() };
+    if ('title' in updates || 'body' in updates) {
+      const nextTitle = 'title' in updates ? updates.title : existing?.title;
+      const nextBody = 'body' in updates ? updates.body : existing?.body;
+      mappedUpdates.snippet = (nextTitle || nextBody || "").slice(0, 120);
+    }
+
+    if (existing) {
+      const optimisticNext = { ...existing, ...mappedUpdates };
+      set((state) => ({
+        notes: state.notes.map((n) => (n.id === id ? optimisticNext : n)),
+        error: null,
+      }));
+    }
+
+    if (!(await ensureNotesDb(set))) {
+      if (existing) {
+        set((state) => ({ notes: state.notes.map((n) => (n.id === id ? existing : n)) }));
       }
+      return;
+    }
+    try {
+      const note = existing ?? (await sqliteStore.getNotes()).find((n) => n.id === id);
+      if (!note) return;
       const next = { ...note, ...mappedUpdates };
       await sqliteStore.saveNote(next);
       set((state) => ({ notes: state.notes.map((n) => (n.id === id ? next : n)) }));
     } catch {
-      set({ error: NOTE_KEYS_LOADING_MESSAGE });
+      if (existing) {
+        set((state) => ({
+          notes: state.notes.map((n) => (n.id === id ? existing : n)),
+          error: NOTE_KEYS_LOADING_MESSAGE,
+        }));
+      } else {
+        set({ error: NOTE_KEYS_LOADING_MESSAGE });
+      }
     }
   },
   deleteNote: async (id) => {
-    if (!(await ensureNotesDb(set))) return;
+    const prevNotes = get().notes;
+    const prevActiveNoteId = get().activeNoteId;
+
+    // Optimistic delete
+    set((state) => ({
+      notes: state.notes.filter((n) => n.id !== id),
+      activeNoteId: state.activeNoteId === id ? null : state.activeNoteId,
+      error: null,
+    }));
+
+    if (!(await ensureNotesDb(set))) {
+      set({ notes: prevNotes, activeNoteId: prevActiveNoteId });
+      return;
+    }
     try {
       await sqliteStore.deleteNote(id);
-      set((state) => ({
-        notes: state.notes.filter((n) => n.id !== id),
-        activeNoteId: state.activeNoteId === id ? null : state.activeNoteId,
-      }));
     } catch {
-      set({ error: NOTE_KEYS_LOADING_MESSAGE });
+      set({
+        notes: prevNotes,
+        activeNoteId: prevActiveNoteId,
+        error: NOTE_KEYS_LOADING_MESSAGE,
+      });
     }
   },
 }));

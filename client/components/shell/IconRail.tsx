@@ -59,13 +59,12 @@ export default function IconRail({
     !settingsActive && !notesActive && !addPersonActive && !guideTabActive && onChatsRoute;
 
   const avatarInitials = getInitials(displayName);
-  const isLight = theme === "light";
 
   const itemClass = (active: boolean) =>
-    `relative flex h-10 w-10 items-center justify-center rounded-[10px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60 ${
+    `relative flex h-10 w-10 items-center justify-center rounded-[10px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60 ${
       active
-        ? "border-[#10B981]/35 bg-[#10B981]/[0.14] text-[var(--rail-active)]"
-        : "border-transparent text-[var(--rail-icon)] hover:bg-[var(--rail-hover)] hover:text-[#F3F4F6]"
+        ? "border-[var(--rail-active-border)] bg-[var(--rail-active-bg)] text-[var(--rail-active)]"
+        : "border-transparent text-[var(--rail-icon)] hover:bg-[var(--rail-hover)] hover:text-[var(--rail-icon-hover)]"
     }`;
 
   const handleChatsOrLogo = () => {
@@ -131,7 +130,7 @@ export default function IconRail({
           type="button"
           data-testid="rail-logo"
           onClick={handleChatsOrLogo}
-          className="mb-2 flex h-9 w-9 items-center justify-center rounded-[10px] border border-[#10B981]/30 bg-[#10B981]/[0.12] transition-colors hover:bg-[#10B981]/[0.20] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60"
+          className="mb-2 flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--rail-active-border)] bg-[var(--rail-active-bg)] transition-colors hover:bg-[var(--rail-active-bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60"
           aria-label="UQZERA Home"
         >
           <UqzeraShieldLogo size={20} />
@@ -204,12 +203,12 @@ export default function IconRail({
         <button
           type="button"
           data-testid="rail-theme"
-          aria-label={isLight ? "Switch to dark theme" : "Switch to light theme"}
-          title={isLight ? "Switch to dark theme" : "Switch to light theme"}
+          aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+          title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
           onClick={toggleTheme}
           className={itemClass(false)}
         >
-          {isLight ? (
+          {theme === "light" ? (
             <Moon className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
           ) : (
             <Sun className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
@@ -236,7 +235,7 @@ export default function IconRail({
           aria-label="Account settings"
           title="Account settings"
           onClick={handleAccountClick}
-          className="relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-[var(--rail-border)] bg-[#1F2937] text-[12px] font-semibold text-[#F3F4F6] transition-colors hover:border-[var(--rail-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]/60"
+          className="relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-[var(--rail-border)] bg-[var(--rail-avatar-bg)] text-[12px] font-semibold text-[var(--rail-icon-hover)] transition-colors hover:border-[var(--rail-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60"
         >
           {avatarDataUrl ? (
             // eslint-disable-next-line @next/next/no-img-element

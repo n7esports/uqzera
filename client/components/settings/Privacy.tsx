@@ -1,79 +1,35 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useSettingsStore } from "../../store/useSettingsStore";
+import React from "react";
+import {
+  EyeOff,
+  Keyboard,
+  Globe,
+  MessageSquare,
+  ShieldAlert,
+  Timer,
+  ImageOff,
+  CheckCheck,
+  Link2Off,
+} from "lucide-react";
+import {
+  useSettingsStore,
+  type DefaultTtlPreset,
+  type TabDisguisePreset,
+} from "../../store/useSettingsStore";
+import { TAB_DISGUISE_PRESETS } from "../../lib/tabDisguise";
+import { triggerQuickHide } from "../providers/WorkspaceEffectsProvider";
 
-const READ_RECEIPTS_KEY = "uqzera.settings.privacy.readReceipts";
-const LAST_SEEN_KEY = "uqzera.settings.privacy.lastSeen";
-const LEGACY_LAST_SEEN_KEY = "cloak.settings.privacy.lastSeen";
-
-export default function PrivacySettings() {
-  const readReceipts = useSettingsStore((s) => s.readReceipts);
-  const setReadReceipts = useSettingsStore((s) => s.setReadReceipts);
-  const [lastSeen, setLastSeen] = useState(true);
-
-  useEffect(() => {
-    const l =
-      localStorage.getItem(LAST_SEEN_KEY) ??
-      localStorage.getItem(LEGACY_LAST_SEEN_KEY);
-    if (l !== null) setLastSeen(l === "true");
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem(READ_RECEIPTS_KEY, String(readReceipts));
-  }, [readReceipts]);
-
-  useEffect(() => {
-    localStorage.setItem(LAST_SEEN_KEY, String(lastSeen));
-  }, [lastSeen]);
-
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Read Receipts</h2>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          Let others know when you read their messages.
-        </p>
-        <div className="mt-3 flex items-center justify-between gap-4">
-          <span className="text-xs text-[var(--text-secondary)]">
-            {readReceipts ? "On" : "Off"}
-          </span>
-          <Toggle
-            checked={readReceipts}
-            onChange={setReadReceipts}
-            label="Toggle read receipts"
-          />
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">Last Seen</h2>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          Show when you were last active.
-        </p>
-        <div className="mt-3 flex items-center justify-between gap-4">
-          <span className="text-xs text-[var(--text-secondary)]">
-            {lastSeen ? "On" : "Off"}
-          </span>
-          <Toggle
-            checked={lastSeen}
-            onChange={setLastSeen}
-            label="Toggle last seen"
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Toggle({
+function ToggleSwitch({
   checked,
   onChange,
   label,
+  testId,
 }: {
   checked: boolean;
-  onChange: (_v: boolean) => void;
+  onChange: () => void;
   label: string;
+  testId?: string;
 }) {
   return (
     <button
@@ -81,20 +37,313 @@ function Toggle({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`inline-flex h-6 w-10 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-        checked
-          ? "border-[var(--accent)] bg-[var(--accent)]"
-          : "border-[var(--border-strong)] bg-[var(--canvas)]"
+      data-testid={testId}
+      onClick={onChange}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+        checked ? "bg-[var(--accent)]" : "bg-[var(--border-strong)]"
       }`}
     >
       <span
-        className={`block h-4 w-4 rounded-full transition-transform ${
-          checked
-            ? "translate-x-4 bg-[var(--on-accent)]"
-            : "translate-x-0 bg-[var(--text-muted)]"
+        className={`inline-block h-4 w-4 rounded-full bg-[var(--surface)] shadow-sm transition-transform duration-150 ${
+          checked ? "translate-x-6" : "translate-x-1"
         }`}
       />
     </button>
+  );
+}
+
+const TTL_OPTIONS: { value: DefaultTtlPreset; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "5m", label: "5m" },
+  { value: "1h", label: "1h" },
+  { value: "24h", label: "24h" },
+];
+
+const DISGUISE_OPTIONS: TabDisguisePreset[] = ["uqzera", "notes", "workspace", "docs"];
+
+export default function Privacy() {
+  const privacyCurtain = useSettingsStore((s) => s.privacyCurtain);
+  const setPrivacyCurtain = useSettingsStore((s) => s.setPrivacyCurtain);
+  const quickHideShortcut = useSettingsStore((s) => s.quickHideShortcut);
+  const setQuickHideShortcut = useSettingsStore((s) => s.setQuickHideShortcut);
+  const tabDisguise = useSettingsStore((s) => s.tabDisguise);
+  const setTabDisguise = useSettingsStore((s) => s.setTabDisguise);
+  const typingIndicators = useSettingsStore((s) => s.typingIndicators);
+  const setTypingIndicators = useSettingsStore((s) => s.setTypingIndicators);
+  const safetyNumberAlerts = useSettingsStore((s) => s.safetyNumberAlerts);
+  const setSafetyNumberAlerts = useSettingsStore((s) => s.setSafetyNumberAlerts);
+  const defaultTtl = useSettingsStore((s) => s.defaultTtl);
+  const setDefaultTtl = useSettingsStore((s) => s.setDefaultTtl);
+  const stripExif = useSettingsStore((s) => s.stripExif);
+  const setStripExif = useSettingsStore((s) => s.setStripExif);
+  const readReceipts = useSettingsStore((s) => s.readReceipts);
+  const setReadReceipts = useSettingsStore((s) => s.setReadReceipts);
+  const linkPreviews = useSettingsStore((s) => s.linkPreviews);
+  const setLinkPreviews = useSettingsStore((s) => s.setLinkPreviews);
+
+  return (
+    <div className="space-y-5">
+      {/* Screen Protection */}
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Screen Protection
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Shield your workspace from shoulder-surfing and inactive tab previews.
+          </p>
+        </div>
+
+        {/* 1. Privacy Curtain */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Privacy Curtain
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Automatically blur the workspace when this tab loses focus or is hidden.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={privacyCurtain}
+            onChange={() => setPrivacyCurtain(!privacyCurtain)}
+            label="Toggle Privacy Curtain"
+            testId="toggle-privacy-curtain"
+          />
+        </div>
+
+        {/* 2. Quick-Hide Panic Shortcut */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Keyboard className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Quick-Hide Panic Shortcut
+                </p>
+                <span className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                  Shift+Esc / 2× Esc
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Instantly blur the screen and display a neutral cover with one-click Return.
+              </p>
+              <button
+                type="button"
+                onClick={triggerQuickHide}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)]"
+              >
+                Test Quick-Hide Now
+              </button>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={quickHideShortcut}
+            onChange={() => setQuickHideShortcut(!quickHideShortcut)}
+            label="Toggle Quick-Hide Panic Shortcut"
+            testId="toggle-quick-hide"
+          />
+        </div>
+
+        {/* 3. Stealth Tab Disguise */}
+        <div className="border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 mb-3">
+            <Globe className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Stealth Tab Disguise
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Swap the browser tab title and favicon to a neutral productivity preset.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {DISGUISE_OPTIONS.map((presetId) => {
+              const preset = TAB_DISGUISE_PRESETS[presetId];
+              const active = tabDisguise === presetId;
+              return (
+                <button
+                  key={presetId}
+                  type="button"
+                  data-testid={`tab-disguise-${presetId}`}
+                  onClick={() => setTabDisguise(presetId)}
+                  aria-pressed={active}
+                  className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition-colors ${
+                    active
+                      ? "border-[var(--accent)] bg-[var(--selected)] text-[var(--accent)]"
+                      : "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                  }`}
+                >
+                  <span className="text-xs font-semibold">{preset.label}</span>
+                  <span className="mt-0.5 truncate w-full text-[10px] text-[var(--text-secondary)]">
+                    {preset.title}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Messaging Privacy & Key Safety */}
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Messaging & Key Safety
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Control presence signals, disappearing message defaults, and cryptographic alerts.
+          </p>
+        </div>
+
+        {/* 4. Typing Indicators */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Typing Indicators
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Show and transmit live typing status inside conversations.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={typingIndicators}
+            onChange={() => setTypingIndicators(!typingIndicators)}
+            label="Toggle Typing Indicators"
+            testId="toggle-typing-indicators"
+          />
+        </div>
+
+        {/* 5. Safety Number Change Alerts */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Safety Number Change Alerts
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Display an inline warning banner when a contact&apos;s Ed25519/X25519 fingerprint changes.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={safetyNumberAlerts}
+            onChange={() => setSafetyNumberAlerts(!safetyNumberAlerts)}
+            label="Toggle Safety Number Change Alerts"
+            testId="toggle-safety-alerts"
+          />
+        </div>
+
+        {/* 6. Default Disappearing Timer (TTL) */}
+        <div className="border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 mb-3">
+            <Timer className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Default Disappearing Timer (TTL)
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Automatically apply a disappearing message timer to newly added chats.
+              </p>
+            </div>
+          </div>
+          <div className="inline-flex rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-1">
+            {TTL_OPTIONS.map((opt) => {
+              const active = defaultTtl === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-testid={`default-ttl-${opt.value}`}
+                  onClick={() => setDefaultTtl(opt.value)}
+                  aria-pressed={active}
+                  className={`rounded-lg px-3.5 py-1.5 font-mono text-xs font-medium transition-colors ${
+                    active
+                      ? "bg-[var(--selected)] text-[var(--accent)] font-semibold"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 7. Automatic EXIF Metadata Stripper */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <ImageOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Automatic EXIF Metadata Stripper
+                </p>
+                <span className="rounded-full border border-[var(--accent)]/30 bg-[var(--selected)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
+                  {stripExif ? "Active · Canvas re-encode" : "Paused"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Re-encodes raster uploads on Canvas to strip GPS/camera EXIF tags while blocking SVG uploads.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={stripExif}
+            onChange={() => setStripExif(!stripExif)}
+            label="Toggle Automatic EXIF Metadata Stripper"
+            testId="toggle-strip-exif"
+          />
+        </div>
+
+        {/* Read Receipts */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <CheckCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Read Receipts
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Let contacts know when you have read their messages.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={readReceipts}
+            onChange={() => setReadReceipts(!readReceipts)}
+            label="Toggle Read Receipts"
+          />
+        </div>
+
+        {/* Link Previews */}
+        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Link2Off className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                Link Previews
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Keep disabled to prevent external servers from logging your IP address.
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={linkPreviews}
+            onChange={() => setLinkPreviews(!linkPreviews)}
+            label="Toggle Link Previews"
+          />
+        </div>
+      </section>
+    </div>
   );
 }

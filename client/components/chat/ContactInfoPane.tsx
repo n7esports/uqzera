@@ -9,11 +9,14 @@ import {
   Check,
   ShieldCheck,
   Star,
+  Terminal,
   Trash2,
   Ban,
   X,
 } from "lucide-react";
-import { useChatStore, type ChatSummary } from "../../store/useChatStore";
+import { isSandboxChat, useChatStore, type ChatSummary } from "../../store/useChatStore";
+import { useSettingsStore } from "../../store/useSettingsStore";
+import * as sqliteStore from "../../lib/sqliteStore";
 
 const TTL_OPTIONS = [
   { value: 0, label: "Off" },
@@ -37,10 +40,42 @@ export function ContactInfoPane({
   const ephemeralTtl = useChatStore((s) => s.ephemeralTtl);
   const setEphemeralTtl = useChatStore((s) => s.setEphemeralTtl);
   const showToast = useChatStore((s) => s.showToast);
+  const cryptoInspectorMode = useSettingsStore((s) => s.cryptoInspectorMode);
 
   const [fingerprint, setFingerprint] = useState("Computing...");
   const [copied, setCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [ratchetCounters, setRatchetCounters] = useState<{
+    sendCounter: number;
+    receiveCounter: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!cryptoInspectorMode) {
+      setRatchetCounters(null);
+      return;
+    }
+    let cancelled = false;
+    sqliteStore
+      .getSession(chat.id)
+      .then((session) => {
+        if (cancelled) return;
+        if (session) {
+          setRatchetCounters({
+            sendCounter: session.sendCounter,
+            receiveCounter: session.receiveCounter,
+          });
+        } else {
+          setRatchetCounters({ sendCounter: 0, receiveCounter: 0 });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRatchetCounters({ sendCounter: 0, receiveCounter: 0 });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chat.id, cryptoInspectorMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +100,7 @@ export function ContactInfoPane({
   const muted = Boolean(
     chat.mutedForever || (chat.mutedUntil !== undefined && chat.mutedUntil > Date.now()),
   );
+  const sandbox = isSandboxChat(chat);
 
   const initials = chat.alias
     .split(/\s+/)
@@ -107,10 +143,17 @@ export function ContactInfoPane({
           <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] text-lg font-semibold text-[var(--accent)]">
             {initials || "U"}
           </div>
-          <h3 className="text-base font-semibold text-[var(--text-primary)]">{chat.alias}</h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-base font-semibold text-[var(--text-primary)]">{chat.alias}</h3>
+            {sandbox && (
+              <span className="inline-flex items-center rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
+                Demo
+              </span>
+            )}
+          </div>
           <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-[var(--bubble-out-border)] bg-[var(--selected)] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-            End-to-end encrypted
+            {sandbox ? "Local Demo Sandbox" : "End-to-end encrypted"}
           </span>
         </div>
 
@@ -154,6 +197,41 @@ export function ContactInfoPane({
             {fingerprint}
           </p>
         </div>
+
+        {/* Live Crypto Inspector Mode */}
+        {cryptoInspectorMode && (
+          <div
+            data-testid="crypto-inspector-panel"
+            className="rounded-xl border border-[var(--border)] bg-[var(--code-bg)] p-3 font-mono text-[11px] space-y-1.5"
+          >
+            <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              Crypto Inspector
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Cipher</span>
+              <span className="text-[var(--text-primary)]">XChaCha20-Poly1305</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Ratchet (Tx / Rx)</span>
+              <span className="text-[var(--text-primary)]">
+                {ratchetCounters
+                  ? `${ratchetCounters.sendCounter} / ${ratchetCounters.receiveCounter}`
+                  : "0 / 0"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--text-secondary)]">Key Exchange</span>
+              <span className="text-[var(--accent)]">
+                {isSandboxChat(chat)
+                  ? "Local Sandbox"
+                  : chat.peerSigningPubKey
+                    ? "X25519 + Ed25519 Pinned"
+                    : "X25519 Active"}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Disappearing messages TTL */}
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
