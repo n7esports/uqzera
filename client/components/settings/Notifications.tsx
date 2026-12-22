@@ -9,11 +9,16 @@ import {
   Keyboard,
   Terminal,
 } from "lucide-react";
-import { useSettingsStore } from "../../store/useSettingsStore";
+import {
+  useSettingsStore,
+  type NotificationPrivacySetting,
+  type NotificationToneSetting,
+} from "../../store/useSettingsStore";
 import {
   dispatchNotification,
   getNotificationPermissionState,
   isIosStandaloneHintNeeded,
+  playNotificationTone,
   requestNotificationPermissionFromGesture,
   type NotificationPermissionState,
 } from "../../lib/notifications";
@@ -52,7 +57,9 @@ function ToggleSwitch({
 }
 
 const KEYBOARD_SHORTCUTS = [
-  { keys: "/", desc: "Focus search bar" },
+  { keys: "Ctrl / Cmd + K", desc: "Open quick command palette" },
+  { keys: "Alt + U", desc: "Jump to next unread conversation" },
+  { keys: "?", desc: "Open keyboard shortcuts legend" },
   { keys: "Esc", desc: "Close open menu or panel" },
   { keys: "Shift + Esc", desc: "Trigger Quick-Hide privacy curtain" },
   { keys: "Alt + 1..5", desc: "Switch Chats, Add Person, Notes, Guide, Settings" },
@@ -63,6 +70,18 @@ export default function Notifications() {
   const setNotificationsEnabled = useSettingsStore((s) => s.setNotificationsEnabled);
   const notificationSounds = useSettingsStore((s) => s.notificationSounds);
   const setNotificationSounds = useSettingsStore((s) => s.setNotificationSounds);
+  const notificationTone = useSettingsStore((s) => s.notificationTone);
+  const setNotificationTone = useSettingsStore((s) => s.setNotificationTone);
+  const notificationVolume = useSettingsStore((s) => s.notificationVolume);
+  const setNotificationVolume = useSettingsStore((s) => s.setNotificationVolume);
+  const notificationPrivacy = useSettingsStore((s) => s.notificationPrivacy);
+  const setNotificationPrivacy = useSettingsStore((s) => s.setNotificationPrivacy);
+  const quietHoursEnabled = useSettingsStore((s) => s.quietHoursEnabled);
+  const setQuietHoursEnabled = useSettingsStore((s) => s.setQuietHoursEnabled);
+  const quietHoursFrom = useSettingsStore((s) => s.quietHoursFrom);
+  const setQuietHoursFrom = useSettingsStore((s) => s.setQuietHoursFrom);
+  const quietHoursTo = useSettingsStore((s) => s.quietHoursTo);
+  const setQuietHoursTo = useSettingsStore((s) => s.setQuietHoursTo);
   const hideNotificationPreviews = useSettingsStore((s) => s.hideNotificationPreviews);
   const setHideNotificationPreviews = useSettingsStore((s) => s.setHideNotificationPreviews);
   const reduceMotion = useSettingsStore((s) => s.reduceMotion);
@@ -112,11 +131,15 @@ export default function Notifications() {
     });
     const res = await dispatchNotification({
       senderAlias: "UQZERA",
-      preview: hideNotificationPreviews
-        ? undefined
-        : "Test notification delivered via local client pipeline.",
-      privacyLevel: hideNotificationPreviews ? "hidden" : "preview",
+      preview:
+        notificationPrivacy === "preview"
+          ? "Test notification delivered via local client pipeline."
+          : undefined,
+      privacyLevel:
+        notificationPrivacy === "sender" ? "sender-only" : notificationPrivacy,
       playSound: notificationSounds,
+      tone: notificationTone,
+      volume: notificationVolume,
       enabled: true,
       forceSystem: true,
     });
@@ -231,24 +254,148 @@ export default function Notifications() {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
-          <div className="flex items-start gap-3 min-w-0">
-            <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+        <div className="space-y-3 border-t border-[var(--border)] pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[var(--text-primary)]">
+              Synthesized Chime Tone
+            </p>
+            <button
+              type="button"
+              onClick={() => playNotificationTone(notificationTone, notificationVolume)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover)]"
+            >
+              Preview Tone
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(
+              [
+                ["muted", "Muted"],
+                ["soft-tick", "Soft Tick"],
+                ["clean-ping", "Clean Ping"],
+                ["double-tap", "Double Tap"],
+              ] as [NotificationToneSetting, string][]
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => {
+                  setNotificationTone(val);
+                  if (val !== "muted") playNotificationTone(val, notificationVolume);
+                }}
+                aria-pressed={notificationTone === val}
+                className={`rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  notificationTone === val
+                    ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
+                    : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-[var(--text-secondary)] shrink-0">Volume</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={notificationVolume}
+              onChange={(e) => setNotificationVolume(Number(e.target.value))}
+              aria-label="Notification chime volume"
+              className="flex-1 accent-[#10B981]"
+            />
+            <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)] w-9 text-right">
+              {Math.round(notificationVolume * 100)}%
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-2.5 border-t border-[var(--border)] pt-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" strokeWidth={1.75} aria-hidden="true" />
+              <div>
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Alert Privacy Level
+                </p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Choose whether notifications show message previews, sender only, or generic alerts.
+                </p>
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={hideNotificationPreviews}
+              onChange={() => setHideNotificationPreviews(!hideNotificationPreviews)}
+              label="Toggle Hide Notification Previews"
+              testId="toggle-hide-previews"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                ["preview", "Preview"],
+                ["sender", "Sender only"],
+                ["hidden", "Hidden"],
+              ] as [NotificationPrivacySetting, string][]
+            ).map(([level, label]) => (
+              <button
+                key={level}
+                type="button"
+                onClick={() => setNotificationPrivacy(level)}
+                aria-pressed={notificationPrivacy === level}
+                className={`rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  notificationPrivacy === level
+                    ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
+                    : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-3 border-t border-[var(--border)] pt-4">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                Hide Notification Previews
+                Quiet Hours Schedule
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
-                Display only &ldquo;New encrypted message&rdquo; without sender name or message text.
+                Silence system alerts and chimes during local focus hours.
               </p>
             </div>
+            <ToggleSwitch
+              checked={quietHoursEnabled}
+              onChange={() => setQuietHoursEnabled(!quietHoursEnabled)}
+              label="Toggle Quiet Hours"
+              testId="toggle-quiet-hours"
+            />
           </div>
-          <ToggleSwitch
-            checked={hideNotificationPreviews}
-            onChange={() => setHideNotificationPreviews(!hideNotificationPreviews)}
-            label="Toggle Hide Notification Previews"
-            testId="toggle-hide-previews"
-          />
+          {quietHoursEnabled && (
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="flex items-center gap-2 text-[var(--text-secondary)]">
+                <span>From</span>
+                <input
+                  type="time"
+                  value={quietHoursFrom}
+                  onChange={(e) => setQuietHoursFrom(e.target.value)}
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--canvas)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-[var(--text-secondary)]">
+                <span>To</span>
+                <input
+                  type="time"
+                  value={quietHoursTo}
+                  onChange={(e) => setQuietHoursTo(e.target.value)}
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--canvas)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                />
+              </label>
+            </div>
+          )}
         </div>
       </section>
 

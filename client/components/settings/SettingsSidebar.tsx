@@ -14,6 +14,8 @@ import {
   Scale,
   ShieldCheck,
   QrCode,
+  Radio,
+  MessageSquare,
   X,
 } from "lucide-react";
 import { useProfileStore } from "../../store/useProfileStore";
@@ -40,10 +42,17 @@ const SETTINGS_ROWS: SettingsRowItem[] = [
   },
   {
     id: "privacy",
-    label: "Privacy",
-    subtitle: "Curtain, quick-hide, disguise & TTL",
-    keywords: "privacy security curtain quick hide disguise tab typing safety number ttl exif",
+    label: "Privacy & Lock",
+    subtitle: "App Lock, curtain, quick-hide & TTL",
+    keywords: "privacy security lock pin duress curtain quick hide disguise tab typing safety number ttl exif",
     Icon: Shield,
+  },
+  {
+    id: "network",
+    label: "Network & Relay",
+    subtitle: "Relay URL, PoP key, RTT & diagnostics",
+    keywords: "network relay websocket pop fingerprint diagnostics receipts rtt ping jitter sealed sender",
+    Icon: Radio,
   },
   {
     id: "appearance",
@@ -53,18 +62,25 @@ const SETTINGS_ROWS: SettingsRowItem[] = [
     Icon: Palette,
   },
   {
-    id: "storage",
-    label: "Storage & Backup",
-    subtitle: "Usage meter, portable backup & relay",
-    keywords: "storage backup export import purge relay latency diagnostics cache",
-    Icon: HardDrive,
+    id: "chat-input",
+    label: "Chat & Input",
+    subtitle: "Send key, Markdown, spellcheck & links",
+    keywords: "chat input enter send markdown bold italic code spellcheck links verified badges",
+    Icon: MessageSquare,
   },
   {
     id: "notifications",
-    label: "Notifications & Advanced",
-    subtitle: "Alerts, motion, shortcuts & inspector",
-    keywords: "notifications messages sounds previews motion shortcuts crypto inspector",
+    label: "Notifications & Sound",
+    subtitle: "Alerts, tones, quiet hours & motion",
+    keywords: "notifications messages sounds tones volume quiet hours previews motion shortcuts crypto inspector",
     Icon: Bell,
+  },
+  {
+    id: "storage",
+    label: "Storage & Backup",
+    subtitle: "Quota, .uqz.enc backup & panic wipe",
+    keywords: "storage backup export import encrypted purge persist panic wipe cache",
+    Icon: HardDrive,
   },
   {
     id: "terms",

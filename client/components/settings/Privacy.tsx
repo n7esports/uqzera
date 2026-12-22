@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   EyeOff,
   Keyboard,
@@ -11,6 +11,7 @@ import {
   ImageOff,
   CheckCheck,
   Link2Off,
+  Lock,
 } from "lucide-react";
 import {
   useSettingsStore,
@@ -19,6 +20,11 @@ import {
 } from "../../store/useSettingsStore";
 import { TAB_DISGUISE_PRESETS } from "../../lib/tabDisguise";
 import { triggerQuickHide } from "../providers/WorkspaceEffectsProvider";
+import {
+  createAppLockRecord,
+  loadAppLockRecord,
+  saveAppLockRecord,
+} from "../../lib/appLock";
 
 function ToggleSwitch({
   checked,
@@ -344,6 +350,136 @@ export default function Privacy() {
           />
         </div>
       </section>
+
+      <AppLockCard />
     </div>
+  );
+}
+
+function AppLockCard() {
+  const appLockEnabled = useSettingsStore((s) => s.appLockEnabled);
+  const setAppLockEnabled = useSettingsStore((s) => s.setAppLockEnabled);
+  const appLockTimeoutMinutes = useSettingsStore((s) => s.appLockTimeoutMinutes);
+  const setAppLockTimeoutMinutes = useSettingsStore((s) => s.setAppLockTimeoutMinutes);
+
+  const [pin, setPin] = useState("");
+  const [duressPin, setDuressPin] = useState("");
+  const [status, setStatus] = useState<string | null>(() =>
+    loadAppLockRecord() ? "App Lock PIN configured locally." : null,
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSavePin = async () => {
+    setError(null);
+    setStatus(null);
+    try {
+      const record = await createAppLockRecord(pin.trim(), duressPin.trim() || undefined);
+      saveAppLockRecord(record);
+      setAppLockEnabled(true);
+      setPin("");
+      setDuressPin("");
+      setStatus(
+        record.duressHash
+          ? "Primary PIN and Duress PIN saved locally (PBKDF2-SHA256)."
+          : "Primary PIN saved locally (PBKDF2-SHA256).",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save PIN.");
+    }
+  };
+
+  const handleClearPin = () => {
+    saveAppLockRecord(null);
+    setAppLockEnabled(false);
+    setStatus("App Lock removed.");
+    setError(null);
+  };
+
+  return (
+    <section
+      data-testid="app-lock-section"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#10B981]" strokeWidth={1.75} aria-hidden="true" />
+          <div>
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              App Lock & Duress PIN
+            </h3>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Require a local PIN after inactivity. Optional Duress PIN opens an empty decoy workspace without deleting your real vault.
+            </p>
+          </div>
+        </div>
+        <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+          {appLockEnabled ? "Enabled" : "Off"}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <input
+          type="password"
+          inputMode="numeric"
+          value={pin}
+          onChange={(e) => setPin(e.target.value)}
+          placeholder="Primary PIN (4-12 digits)"
+          aria-label="Primary App Lock PIN"
+          className="rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#10B981] focus:outline-none"
+        />
+        <input
+          type="password"
+          inputMode="numeric"
+          value={duressPin}
+          onChange={(e) => setDuressPin(e.target.value)}
+          placeholder="Optional Duress PIN (4-12 digits)"
+          aria-label="Duress PIN"
+          className="rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#10B981] focus:outline-none"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs text-[var(--text-secondary)]">Auto-lock:</span>
+          {[0, 1, 5, 15, 30].map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              onClick={() => setAppLockTimeoutMinutes(mins)}
+              className={`rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
+                appLockTimeoutMinutes === mins
+                  ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
+                  : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
+              }`}
+            >
+              {mins === 0 ? "Now" : `${mins}m`}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {appLockEnabled && (
+            <button
+              type="button"
+              onClick={handleClearPin}
+              className="rounded-xl border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              Disable Lock
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSavePin()}
+            disabled={pin.trim().length < 4}
+            className="rounded-xl bg-[#10B981] px-3.5 py-1.5 text-xs font-semibold text-[#04140E] hover:opacity-90 disabled:opacity-40"
+          >
+            Save PIN
+          </button>
+        </div>
+      </div>
+
+      {error && <p className="text-xs text-[var(--danger)]">{error}</p>}
+      {status && <p className="text-xs text-[#10B981]">{status}</p>}
+    </section>
   );
 }
