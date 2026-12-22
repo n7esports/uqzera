@@ -245,4 +245,75 @@ describe("WebSocketRelayClient", () => {
 
     expect(sentMessages(socket)).toEqual([]);
   });
+
+  it("deduplicates concurrent connect() token fetches and re-subscribes when proof signer is attached late", async () => {
+    const tokenProvider = vi.fn(async () => ({
+      token: "v1.9999999999999.abc.sig",
+      expiresAt: Date.now() + 300_000,
+    }));
+    const client = new WebSocketRelayClient("", { tokenProvider });
+    client.subscribe("channel-1", vi.fn());
+
+    const c1 = client.connect("wss://relay.example.test");
+    const c2 = client.connect("wss://relay.example.test");
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    expect(tokenProvider).toHaveBeenCalledTimes(1);
+
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await Promise.all([c1, c2]);
+    // No signer yet -> failed closed, nothing sent.
+    expect(sentMessages(socket)).toEqual([]);
+
+    // Attaching proof signer after open immediately subscribes active channels.
+    client.setProofSigner(createTestSigner());
+    await vi.waitFor(() => expect(sentMessages(socket)).toHaveLength(1));
+    expect(sentMessages(socket)[0]).toMatchObject({
+      type: "subscribe",
+      recipientPubKey: "channel-1",
+      authToken: "v1.9999999999999.abc.sig",
+    });
+  });
+
+  it("clears cached auth token when relay responds with authentication failure", async () => {
+    let callCount = 0;
+    const tokenProvider = vi.fn(async () => {
+      callCount += 1;
+      return {
+        token: `v1.9999999999999.${"0".repeat(31)}${callCount}.sig${callCount}`,
+        expiresAt: Date.now() + 300_000,
+      };
+    });
+    const client = new WebSocketRelayClient("", {
+      signer: createTestSigner(),
+      tokenProvider,
+    });
+    const connection = client.connect("wss://relay.example.test");
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await connection;
+
+    const packet = makeSignedEnvelopePacket("message-auth", "channel-1");
+    const firstPublish = client.publish("channel-1", JSON.stringify(packet));
+    await vi.waitFor(() => expect(sentMessages(socket)).toHaveLength(1));
+    const firstReq = sentMessages(socket)[0];
+    socket.message(
+      JSON.stringify({
+        id: firstReq.id,
+        status: "error",
+        message: "Relay authentication failed",
+      }),
+    );
+    await expect(firstPublish).rejects.toThrow("Relay authentication failed");
+
+    // Next publish must fetch a fresh token rather than reusing the rejected one.
+    const secondPublish = client.publish("channel-1", JSON.stringify(packet));
+    await vi.waitFor(() => expect(sentMessages(socket)).toHaveLength(2));
+    const secondReq = sentMessages(socket)[1];
+    expect(secondReq.authToken).not.toBe(firstReq.authToken);
+    socket.message(JSON.stringify({ id: secondReq.id, status: "ok" }));
+    await secondPublish;
+    expect(tokenProvider).toHaveBeenCalledTimes(2);
+  });
 });

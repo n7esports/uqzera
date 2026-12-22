@@ -186,12 +186,16 @@ function acknowledgement(id) {
   return { status: "ok", id };
 }
 
+const VERCEL_PREVIEW_ORIGIN_RE =
+  /^https:\/\/uqzera(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+
 function isAllowedOrigin(origin) {
   // Allow missing/null Origin (mobile apps, some proxies, Vercel) to avoid
   // ws_origin_rejected for legitimate clients. Reject only explicit bad origins.
-  if (origin === null || origin === undefined || origin === "") return true;
+  if (origin === null || origin === undefined || origin === "" || origin === "null") return true;
   if (typeof origin !== "string") return false;
-  return allowedOrigins.has(origin);
+  if (allowedOrigins.has(origin)) return true;
+  return VERCEL_PREVIEW_ORIGIN_RE.test(origin);
 }
 
 function decodePublicKeyBytes(value) {
@@ -377,8 +381,13 @@ function processRelayRequest(request, respond, socket = null) {
     return true;
   }
 
+  const errorResponse = (message) =>
+    typeof request.id === "string"
+      ? { status: "error", message, id: request.id }
+      : { status: "error", message };
+
   if (!isAuthorizedRelayRequest(request)) {
-    respond({ status: "error", message: "Relay authentication failed" });
+    respond(errorResponse("Relay authentication failed"));
     return true;
   }
 
@@ -396,13 +405,13 @@ function processRelayRequest(request, respond, socket = null) {
         request.signature,
       )
     ) {
-      respond({ status: "error", message: "Invalid subscription route" });
+      respond(errorResponse("Invalid subscription route"));
       return true;
     }
     const replayKey = `subscribe:${request.recipientPubKey}:${request.id}`;
     if (isReplayedControlFrame(replayKey)) {
       securityLog("control_frame_replayed", { type: "subscribe" });
-      respond({ status: "error", message: "Invalid subscription route" });
+      respond(errorResponse("Invalid subscription route"));
       return true;
     }
     recordControlFrame(replayKey, request.timestamp);
@@ -424,16 +433,16 @@ function processRelayRequest(request, respond, socket = null) {
       !route ||
       route === ""
     ) {
-      respond({ status: "error", message: "Invalid encrypted envelope" });
+      respond(errorResponse("Invalid encrypted envelope"));
       return true;
     }
     const encoded = JSON.stringify({ type: "message", packet });
     if (Buffer.byteLength(encoded) > MAX_REQUEST_BYTES) {
-      respond({ status: "error", message: "Encrypted envelope is too large" });
+      respond(errorResponse("Encrypted envelope is too large"));
       return true;
     }
     if (!pushRoute(route, packet.id, { type: "message", packet })) {
-      respond({ status: "error", message: "Recipient queue is full" });
+      respond(errorResponse("Recipient queue is full"));
       return true;
     }
     respond(acknowledgement(request.id));
@@ -447,7 +456,7 @@ function processRelayRequest(request, respond, socket = null) {
       (request.status !== "delivered" && request.status !== "read") ||
       !validPublicKey(request.recipientPubKey)
     ) {
-      respond({ status: "error", message: "Invalid delivery receipt" });
+      respond(errorResponse("Invalid delivery receipt"));
       return true;
     }
     if (
@@ -458,7 +467,7 @@ function processRelayRequest(request, respond, socket = null) {
         status: request.status,
       })
     ) {
-      respond({ status: "error", message: "Recipient queue is full" });
+      respond(errorResponse("Recipient queue is full"));
       return true;
     }
     respond(acknowledgement(request.id));
@@ -481,13 +490,13 @@ function processRelayRequest(request, respond, socket = null) {
         request.signature,
       )
     ) {
-      respond({ status: "error", message: "Invalid delivery acknowledgement" });
+      respond(errorResponse("Invalid delivery acknowledgement"));
       return true;
     }
     const replayKey = `ack:${request.recipientPubKey}:${request.id}`;
     if (isReplayedControlFrame(replayKey)) {
       securityLog("control_frame_replayed", { type: "ack" });
-      respond({ status: "error", message: "Invalid delivery acknowledgement" });
+      respond(errorResponse("Invalid delivery acknowledgement"));
       return true;
     }
     recordControlFrame(replayKey, request.timestamp);
@@ -823,6 +832,7 @@ export {
   validPacket,
   processRelayRequest,
   isAuthorizedRelayRequest,
+  isAllowedOrigin,
   assertProductionStartupConfig,
 };
 

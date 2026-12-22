@@ -54,15 +54,20 @@ export function DeviceSetupGate({ children }: { children: React.ReactNode }) {
     if (submitting) return;
     setError(null);
 
-    const result = completeSetup(nameInput);
-    if (!result.ok) {
-      setError(result.error ?? "Please enter a display name.");
+    const candidate = nameInput.trim();
+    if (!candidate) {
+      setError("Please enter a display name.");
       return;
     }
 
     setSubmitting(true);
     try {
       await useVaultStore.getState().initializeVault();
+      const result = completeSetup(nameInput);
+      if (!result.ok) {
+        setError(result.error ?? "Please enter a display name.");
+        return;
+      }
       if (!isAppRoute(pathname)) {
         router.replace("/chats");
       }

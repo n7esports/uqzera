@@ -85,6 +85,8 @@ export class WebSocketRelayClient implements RelayClient {
   private signer: RelayProofSigner | null;
   private tokenProvider: RelayTokenProvider | null;
   private cachedToken: { token: string; expiresAt: number } | null = null;
+  private tokenPromise: Promise<string | null> | null = null;
+  private connectEpoch = 0;
   private readonly statusListeners = new Set<
     (_status: RelayStatus) => void
   >();
@@ -108,21 +110,31 @@ export class WebSocketRelayClient implements RelayClient {
 
   setProofSigner(signer: RelayProofSigner | null): void {
     this.signer = signer;
+    if (signer && this.status === "connected" && this.socket?.readyState === WebSocket.OPEN) {
+      for (const channelId of this.subscriptions.keys()) {
+        this.sendSubscription(channelId);
+      }
+    }
   }
 
   setTokenProvider(provider: RelayTokenProvider | null): void {
     this.tokenProvider = provider;
     this.cachedToken = null;
+    this.tokenPromise = null;
   }
 
   async connect(url: string): Promise<void> {
     const nextUrl = url.trim();
-    if (this.url !== nextUrl && this.socket) {
-      const previousSocket = this.socket;
-      this.socket = null;
-      previousSocket.onclose = null;
-      previousSocket.onerror = null;
-      previousSocket.close();
+    const urlChanged = this.url !== nextUrl;
+    if (urlChanged) {
+      this.connectEpoch += 1;
+      if (this.socket) {
+        const previousSocket = this.socket;
+        this.socket = null;
+        previousSocket.onclose = null;
+        previousSocket.onerror = null;
+        previousSocket.close();
+      }
       this.rejectConnection?.(new Error("Relay URL changed during connection."));
       this.connectionPromise = null;
       this.rejectConnection = null;
@@ -142,8 +154,16 @@ export class WebSocketRelayClient implements RelayClient {
       this.reconnectTimer = null;
     }
     if (!this.getCachedAuthToken() && this.tokenProvider) {
-      // Warm the short-lived server-issued relay token before opening the socket.
-      await this.getAuthToken().catch(() => null);
+      const epoch = this.connectEpoch;
+      const pending = (async () => {
+        // Warm the short-lived server-issued relay token before opening the socket.
+        await this.getAuthToken().catch(() => null);
+        if (this.connectEpoch !== epoch || !this.url) return;
+        this.connectionPromise = null;
+        return this.openSocket();
+      })();
+      this.connectionPromise = pending;
+      return pending;
     }
     return this.openSocket();
   }
@@ -225,10 +245,23 @@ export class WebSocketRelayClient implements RelayClient {
     const cached = this.getCachedAuthToken();
     if (cached) return cached;
     if (!this.tokenProvider) return null;
-    const fresh = await this.tokenProvider();
-    if (!fresh) return null;
-    this.cachedToken = fresh;
-    return fresh.token;
+    if (this.tokenPromise) return this.tokenPromise;
+    const provider = this.tokenProvider;
+    const pending = provider()
+      .then((fresh) => {
+        if (!fresh) return null;
+        if (this.tokenProvider === provider) {
+          this.cachedToken = fresh;
+        }
+        return fresh.token;
+      })
+      .finally(() => {
+        if (this.tokenPromise === pending) {
+          this.tokenPromise = null;
+        }
+      });
+    this.tokenPromise = pending;
+    return pending;
   }
 
   private openSocket(): Promise<void> {
@@ -369,13 +402,27 @@ export class WebSocketRelayClient implements RelayClient {
     }
 
     if (!isRecord(parsed)) return;
+    if (
+      parsed.status === "error" &&
+      parsed.message === "Relay authentication failed"
+    ) {
+      this.cachedToken = null;
+    }
     if (typeof parsed.id === "string" && typeof parsed.status === "string") {
       const request = this.pendingRequests.get(parsed.id);
       if (!request) return;
       clearTimeout(request.timer);
       this.pendingRequests.delete(parsed.id);
       if (parsed.status === "ok") request.resolve();
-      else request.reject(new Error("Relay rejected the request."));
+      else {
+        request.reject(
+          new Error(
+            typeof parsed.message === "string" && parsed.message
+              ? parsed.message
+              : "Relay rejected the request.",
+          ),
+        );
+      }
       return;
     }
 
