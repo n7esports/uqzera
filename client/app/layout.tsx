@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
 import localFont from 'next/font/local';
 import './globals.css';
 import { Providers } from './providers';
@@ -37,7 +38,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#0A0D14',
+  themeColor: '#08090C',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
@@ -53,6 +54,7 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const nonce = headers().get('x-nonce') ?? undefined;
   return (
     <html
       lang="en"
@@ -61,7 +63,7 @@ export default function RootLayout({
       className={`${geist.variable} ${jetbrainsMono.variable}`}
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className={`${geist.className} h-[var(--app-height,100dvh)] overflow-hidden bg-[var(--canvas)] text-[var(--text-primary)] font-sans antialiased`}>
         <Providers>
