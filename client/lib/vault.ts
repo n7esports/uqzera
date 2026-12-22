@@ -614,15 +614,29 @@ export async function exportVaultData(): Promise<Blob> {
         outbox,
       }),
     ],
-    { type: "application/json" },
+    { type: "application/json" }
   );
+}
+
+export async function importVaultData(blob: Blob): Promise<void> {
+  const data = await blob.text();
+  const parsed = JSON.parse(data);
+  await database.open();
+  await database.vault.bulkPut(parsed.vault);
+  await database.dekVault.bulkPut(parsed.dekVault);
+  await database.encryptedRows.bulkPut(parsed.encryptedRows);
+  await database.chats.bulkPut(parsed.chats);
+  await database.messages.bulkPut(parsed.messages);
+  await database.sessions.bulkPut(parsed.sessions);
+  await database.notes.bulkPut(parsed.notes);
+  await database.outbox.bulkPut(parsed.outbox);
 }
 
 // F-10/F-11 (client-side replacement for the deleted /api/data/delete route):
 // wipes all local vault data. Requires an explicit confirmation token to
 // prevent accidental calls, mirroring the old API contract but executed
 // entirely on-device.
-export async function deleteAllVaultData(confirm: string): Promise<void> {
+export async function wipeVaultDatabase(): Promise<void> {
   if (confirm !== "DELETE_ALL_DATA") {
     throw new Error("Missing confirmation. Pass 'DELETE_ALL_DATA'.");
   }
