@@ -48,14 +48,17 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!(await hasValidSession(request))) {
+    const relaySecret = process.env.UQZERA_RELAY_TOKEN?.trim();
+    // Allow anonymous access when relay token is not configured (local/dev).
+    // The relay server also accepts anonymous connections when UQZERA_RELAY_TOKEN is unset.
+    const requireAuth = Boolean(relaySecret) && process.env.NODE_ENV === "production";
+    if (requireAuth && !(await hasValidSession(request))) {
       return NextResponse.json(
         { error: "Unauthorized" },
         { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const relaySecret = process.env.UQZERA_RELAY_TOKEN?.trim();
     if (!relaySecret) {
       if (process.env.NODE_ENV === "production") {
         return NextResponse.json(

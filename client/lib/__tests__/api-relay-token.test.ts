@@ -48,7 +48,22 @@ afterEach(() => {
 });
 
 describe("POST /api/relay/token", () => {
-  it("returns 401 with Cache-Control: no-store when uqzera_session cookie is missing or invalid", async () => {
+  it("returns { token: null, expiresAt: null } when UQZERA_RELAY_TOKEN is unset (no session required)", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("UQZERA_RELAY_TOKEN", "");
+    vi.stubEnv("SESSION_SECRET", SESSION_SECRET);
+
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({ token: null, expiresAt: null });
+  });
+
+  it("returns 401 with Cache-Control: no-store when uqzera_session cookie is missing or invalid and relay token is configured", async () => {
+    vi.stubEnv("UQZERA_RELAY_TOKEN", RELAY_SECRET);
+    vi.stubEnv("SESSION_SECRET", SESSION_SECRET);
+    vi.stubEnv("NODE_ENV", "production");
+
     const missing = await POST(makeRequest());
     expect(missing.status).toBe(401);
     expect(missing.headers.get("Cache-Control")).toBe("no-store");
@@ -71,9 +86,12 @@ describe("POST /api/relay/token", () => {
     expect(wrongIssuer.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  it("fails closed with 401 when SESSION_SECRET is unset or shorter than 32 chars", async () => {
-    const cookie = await mintSessionCookie();
+  it("fails closed with 401 when SESSION_SECRET is unset or shorter than 32 chars and relay token is configured", async () => {
+    vi.stubEnv("UQZERA_RELAY_TOKEN", RELAY_SECRET);
     vi.stubEnv("SESSION_SECRET", "too-short");
+    vi.stubEnv("NODE_ENV", "production");
+
+    const cookie = await mintSessionCookie();
 
     const res = await POST(makeRequest(cookie));
     expect(res.status).toBe(401);
