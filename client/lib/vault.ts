@@ -636,7 +636,7 @@ export async function importVaultData(blob: Blob): Promise<void> {
 // wipes all local vault data. Requires an explicit confirmation token to
 // prevent accidental calls, mirroring the old API contract but executed
 // entirely on-device.
-export async function wipeVaultDatabase(): Promise<void> {
+export async function deleteAllVaultData(confirm: string): Promise<void> {
   if (confirm !== "DELETE_ALL_DATA") {
     throw new Error("Missing confirmation. Pass 'DELETE_ALL_DATA'.");
   }
