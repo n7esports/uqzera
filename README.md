@@ -28,3 +28,8 @@ The setup screen's optional uploader accepts files up to 5 MB. Uploads are store
 ## Quick Start
 1. `cd server && npm install && npm start`
 2. `cd client && npm install && npm run dev`
+
+## Images
+- Logo: `./client/public/uqzera-logo.png`
+- Brand mark: `./client/public/brand-mark-1024.png`
+- Monogram: `./client/public/svg-monogram.png`
