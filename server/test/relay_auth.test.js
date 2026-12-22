@@ -154,6 +154,7 @@ test("isAllowedOrigin allows production and project Vercel previews while reject
   assert.equal(isAllowedOrigin("https://uqzera.vercel.app"), true);
   assert.equal(isAllowedOrigin("https://uqzera-git-testing-n7esports.vercel.app"), true);
   assert.equal(isAllowedOrigin("https://uqzera-abc123.vercel.app"), true);
+  assert.equal(isAllowedOrigin("https://uqzera-private-messenger-abc123-wassay.vercel.app"), true);
   assert.equal(isAllowedOrigin(undefined), true);
   assert.equal(isAllowedOrigin(null), true);
   assert.equal(isAllowedOrigin("null"), true);
@@ -177,4 +178,57 @@ test("processRelayRequest echoes request id on auth error responses", () => {
     message: "Relay authentication failed",
     id: "pub-auth-err",
   });
+});
+
+test("processRelayRequest forwards signed read receipts unmodified with recipientPubKey", () => {
+  const sender = makeEd25519Identity();
+  const recipient = makeEd25519Identity();
+  const authToken = mintShortLivedToken(configured, Date.now() + 60_000);
+  const delivered = [];
+  const fakeSocket = {
+    readyState: 1,
+    send: (raw) => delivered.push(JSON.parse(raw)),
+  };
+  const ts = Date.now();
+
+  processRelayRequest(
+    {
+      type: "subscribe",
+      id: "sub-rcpt-1",
+      recipientPubKey: sender.publicKeyB64,
+      timestamp: ts,
+      signature: sender.signMessage(`subscribe:sub-rcpt-1:${sender.publicKeyB64}:${ts}`),
+      authToken,
+    },
+    () => {},
+    fakeSocket,
+  );
+
+  let rcptAck;
+  processRelayRequest(
+    {
+      type: "receipt",
+      id: "rcpt-1",
+      messageId: "msg-42",
+      status: "read",
+      recipientPubKey: sender.publicKeyB64,
+      senderPubKey: recipient.publicKeyB64,
+      senderEncryptionPubKey: recipient.publicKeyB64,
+      timestamp: ts,
+      signature: "sig-test",
+      authToken,
+    },
+    (res) => {
+      rcptAck = res;
+    },
+  );
+
+  assert.deepEqual(rcptAck, { status: "ok", id: "rcpt-1" });
+  const pushed = delivered.find((f) => f.type === "receipt" && f.id === "rcpt-1");
+  assert.ok(pushed, "Expected receipt frame to be pushed to subscribed sender");
+  assert.equal(pushed.recipientPubKey, sender.publicKeyB64);
+  assert.equal(pushed.messageId, "msg-42");
+  assert.equal(pushed.status, "read");
+  assert.equal(pushed.senderPubKey, recipient.publicKeyB64);
+  assert.equal(pushed.signature, "sig-test");
 });

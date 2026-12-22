@@ -77,6 +77,8 @@ describe("POST /api/relay/token", () => {
       "https://uqzera.vercel.app",
       "https://uqzera-git-testing-n7esports.vercel.app",
       "https://uqzera-abc123def-n7esports-projects.vercel.app",
+      "https://uqzera-private-messenger-abc123-wassay.vercel.app",
+      "https://uqzera-private-messenger-git-main-wassay.vercel.app",
     ]) {
       const res = await POST(makeRequest(undefined, nextIp(), previewOrigin));
       expect(res.status).toBe(200);

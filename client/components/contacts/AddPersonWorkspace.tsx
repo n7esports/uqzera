@@ -128,7 +128,10 @@ export default function AddPersonWorkspace({
   const showToast = useChatStore((s) => s.showToast);
   const identity = useVaultStore((s) => s.identity);
   const initializeVault = useVaultStore((s) => s.initializeVault);
+  const resetLocalIdentity = useVaultStore((s) => s.resetLocalIdentity);
   const initError = useVaultStore((s) => s.initError);
+  const initErrorCode = useVaultStore((s) => s.initErrorCode);
+  const [resettingIdentity, setResettingIdentity] = useState(false);
 
   useEffect(() => {
     if (!identity && !initError) {
@@ -222,7 +225,9 @@ export default function AddPersonWorkspace({
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
-      const code = jsQR(imageData.data, canvas.width, canvas.height);
+      const code = jsQR(imageData.data, canvas.width, canvas.height, {
+        inversionAttempts: "attemptBoth",
+      });
       if (code?.data) {
         handleDecodedPayload(code.data);
         return;
@@ -308,45 +313,64 @@ export default function AddPersonWorkspace({
         const img = document.createElement("img");
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
-          img.onerror = () => reject(new Error("Could not load image file."));
+          img.onerror = () => reject(new Error("Unreadable image file. Please choose a valid PNG, JPEG, or WebP screenshot."));
           img.src = objectUrl;
         });
 
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth || img.width;
-        canvas.height = img.naturalHeight || img.height;
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) throw new Error("Canvas context unavailable.");
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-
-        let decoded: string | null = null;
-        const qrResult = jsQR(imageData.data, canvas.width, canvas.height);
-        if (qrResult?.data) {
-          decoded = qrResult.data;
+        const naturalW = img.naturalWidth || img.width;
+        const naturalH = img.naturalHeight || img.height;
+        if (!naturalW || !naturalH) {
+          throw new Error("Unreadable image dimensions.");
         }
 
-        if (!decoded && typeof window !== "undefined" && "BarcodeDetector" in window) {
-          try {
-            const DetectorCtor = (window as unknown as {
-              BarcodeDetector: new (_opts: { formats: string[] }) => {
-                detect: (_img: ImageData) => Promise<Array<{ rawValue: string }>>;
-              };
-            }).BarcodeDetector;
-            const detector = new DetectorCtor({ formats: ["qr_code"] });
-            const codes = await detector.detect(imageData);
-            if (codes.length > 0 && codes[0].rawValue) {
-              decoded = codes[0].rawValue;
+        const decodeAtMaxDim = async (maxDim: number): Promise<string | null> => {
+          const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
+          const width = Math.max(1, Math.round(naturalW * scale));
+          const height = Math.max(1, Math.round(naturalH * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          if (!ctx) throw new Error("Canvas context unavailable.");
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const imageData = ctx.getImageData(0, 0, width, height);
+
+          const qrResult = jsQR(imageData.data, width, height, {
+            inversionAttempts: "attemptBoth",
+          });
+          if (qrResult?.data) return qrResult.data;
+
+          if (typeof window !== "undefined" && "BarcodeDetector" in window) {
+            try {
+              const DetectorCtor = (window as unknown as {
+                BarcodeDetector: new (_opts: { formats: string[] }) => {
+                  detect: (_img: ImageData) => Promise<Array<{ rawValue: string }>>;
+                };
+              }).BarcodeDetector;
+              const detector = new DetectorCtor({ formats: ["qr_code"] });
+              const codes = await detector.detect(imageData);
+              if (codes.length > 0 && codes[0].rawValue) {
+                return codes[0].rawValue;
+              }
+            } catch {
+              // Ignore detector errors and fall back to next scale
             }
-          } catch {
-            // Ignore detector errors
           }
+          return null;
+        };
+
+        // Try downscaled high-DPI first (1600px), then 960px for noisy/dense phone screenshots.
+        let decoded = await decodeAtMaxDim(1600);
+        if (!decoded && Math.max(naturalW, naturalH) > 960) {
+          decoded = await decodeAtMaxDim(960);
         }
 
         if (decoded) {
           handleDecodedPayload(decoded);
         } else {
-          setUploadError("No readable QR code found in this image. Try a clearer screenshot.");
+          setUploadError("No QR code found in this image. Try cropping closer or using a clearer screenshot.");
         }
       } catch (err) {
         setUploadError(err instanceof Error ? err.message : "Failed to decode QR image.");
@@ -1122,18 +1146,38 @@ export default function AddPersonWorkspace({
                   </div>
                 </>
               ) : initError ? (
-                <div className="flex flex-col items-center justify-center gap-2 py-6 text-sm text-[var(--text-secondary)]">
-                  <AlertCircle className="h-4 w-4 animate-[pulse_2s_infinite] text-[var(--danger)]" />
-                  <span className="text-[var(--danger)]">{initError}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void initializeVault();
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-subtle)] px-3 py-1 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--border)]"
-                  >
-                    Retry
-                  </button>
+                <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-6 text-center text-sm text-[var(--text-secondary)]">
+                  <AlertCircle className="h-5 w-5 text-[var(--danger)]" aria-hidden="true" />
+                  <p className="max-w-sm text-xs leading-relaxed text-[var(--text-primary)]">
+                    {initError}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      disabled={resettingIdentity}
+                      onClick={() => {
+                        setResettingIdentity(true);
+                        void resetLocalIdentity()
+                          .catch(() => {})
+                          .finally(() => setResettingIdentity(false));
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    >
+                      {resettingIdentity ? "Resetting..." : "Reset local identity"}
+                    </button>
+                    {initErrorCode !== "key_mismatch" && (
+                      <button
+                        type="button"
+                        disabled={resettingIdentity}
+                        onClick={() => {
+                          void initializeVault().catch(() => {});
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--border)] disabled:opacity-50"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="flex items-center justify-center gap-2 py-6 text-sm text-[var(--text-secondary)]">

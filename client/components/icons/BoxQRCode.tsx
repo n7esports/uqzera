@@ -21,28 +21,28 @@ const QR_PALETTES: Record<
   }
 > = {
   dark: {
-    bg: "#0B1219",
-    fg: "#10B981",
-    finder: "#10B981",
-    border: "rgba(16, 185, 129, 0.30)",
-    keyBg: "#0F1722",
-    keyBorder: "rgba(16, 185, 129, 0.45)",
-    keyFg: "#10B981",
-    surfaceClass: "",
+    bg: "#FFFFFF",
+    fg: "#080C14",
+    finder: "#0F766E",
+    border: "rgba(16, 185, 129, 0.35)",
+    keyBg: "#FFFFFF",
+    keyBorder: "rgba(15, 118, 110, 0.35)",
+    keyFg: "#0F766E",
+    surfaceClass: "bg-white",
   },
   light: {
     bg: "#FFFFFF",
-    fg: "#059669",
+    fg: "#080C14",
     finder: "#0F766E",
-    border: "rgba(5, 150, 105, 0.28)",
+    border: "#CBD5E1",
     keyBg: "#FFFFFF",
-    keyBorder: "rgba(5, 150, 105, 0.35)",
-    keyFg: "#059669",
+    keyBorder: "rgba(15, 118, 110, 0.35)",
+    keyFg: "#0F766E",
     surfaceClass: "bg-white",
   },
 };
 
-const QUIET_ZONE_MODULES = 2;
+const QUIET_ZONE_MODULES = 4;
 
 function isFinderCell(row: number, col: number, count: number): boolean {
   const inTop = row < 7;

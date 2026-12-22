@@ -118,6 +118,7 @@ export interface ChatSummary {
   theme?: string;
   listId?: string;
   blocked?: boolean;
+  requestStatus?: "pending" | "accepted";
 }
 
 export interface MessageReplyRef {
@@ -161,6 +162,7 @@ export interface PendingRequest {
   senderEncryptionPubKey: string;
   senderPubKey: string;
   packet: any;
+  packets?: any[];
   receivedAt: number;
 }
 

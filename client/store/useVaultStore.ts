@@ -17,6 +17,10 @@ import {
   getOrCreateDeviceIdentity,
   registerVaultWipeCleanup,
   saveIdentityWithVaultKey,
+  VaultCorruptionError,
+  VaultKeyMismatchError,
+  VaultStoragePermissionError,
+  wipeVaultDatabase,
 } from "../lib/vault";
 import {
   validateVaultProfile,
@@ -26,13 +30,20 @@ import {
 const PROFILE_TABLE = "vaultProfile";
 const PROFILE_ID = "primary";
 
+export type VaultInitErrorCode =
+  | "key_mismatch"
+  | "storage_permission"
+  | "unknown";
+
 interface VaultState {
   isReady: boolean;
   initError: string | null;
+  initErrorCode: VaultInitErrorCode | null;
   vaultKey: Uint8Array | null;
   identity: IdentityKeys | null;
   profile: VaultProfile | null;
   initializeVault: () => Promise<void>;
+  resetLocalIdentity: () => Promise<void>;
   setProfile: (_profile: VaultProfile) => Promise<void>;
   clearMemoryKeys: () => void;
   exportIdentity: () => Promise<string>;
@@ -179,6 +190,7 @@ let initializePromise: Promise<void> | null = null;
 export const useVaultStore = create<VaultState>((set, get) => ({
   isReady: false,
   initError: null,
+  initErrorCode: null,
   vaultKey: null,
   identity: null,
   profile: null,
@@ -219,16 +231,35 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         set({
           isReady: true,
           initError: null,
+          initErrorCode: null,
           vaultKey: dek,
           identity,
           profile,
         });
       } catch (error) {
         if (request === keyGeneration) {
+          const isMismatch =
+            error instanceof VaultKeyMismatchError ||
+            error instanceof VaultCorruptionError ||
+            (error instanceof Error &&
+              /wrong secret key|ciphertext|invalid identity|could not be decrypted/i.test(
+                error.message,
+              ));
+          const isPermission = error instanceof VaultStoragePermissionError;
+          const initErrorCode: VaultInitErrorCode = isMismatch
+            ? "key_mismatch"
+            : isPermission
+              ? "storage_permission"
+              : "unknown";
+          const friendlyMessage = isMismatch
+            ? "Your saved local identity was encrypted with an older or mismatched device key. Reset your local identity to generate a fresh Share ID on this device."
+            : error instanceof Error
+              ? error.message
+              : "Could not initialize local device keys.";
           set({
             isReady: false,
-            initError:
-              error instanceof Error ? error.message : "Could not initialize device keys.",
+            initError: friendlyMessage,
+            initErrorCode,
           });
         }
         throw error;
@@ -238,6 +269,23 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     })();
 
     return initializePromise;
+  },
+  resetLocalIdentity: async () => {
+    if (typeof window === "undefined") return;
+    try {
+      await wipeVaultDatabase();
+    } catch {
+      // Proceed even if an older store was already missing.
+    }
+    set({
+      isReady: false,
+      initError: null,
+      initErrorCode: null,
+      vaultKey: null,
+      identity: null,
+      profile: null,
+    });
+    await get().initializeVault();
   },
   setProfile: async (profile) => {
     const { vaultKey } = get();
@@ -262,6 +310,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set({
       isReady: false,
       initError: null,
+      initErrorCode: null,
       vaultKey: null,
       identity: null,
       profile: null,

@@ -94,6 +94,8 @@ export function ChatHeader({
   const deleteChat = useChatStore((s) => s.deleteChat);
   const setActiveChat = useChatStore((s) => s.setActiveChat);
   const showToast = useChatStore((s) => s.showToast);
+  const relayStatus = useChatStore((s) => s.relayStatus);
+  const reconnectRelay = useChatStore((s) => s.reconnectRelay);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [ttlOpen, setTtlOpen] = useState(false);
@@ -135,7 +137,7 @@ export function ChatHeader({
       : shareId
     : "Key Pending";
 
-  const headerHeight = density === "compact" ? "h-12" : "h-14";
+  const headerHeight = "h-14";
   const contentPadding = density === "compact" ? "px-3" : "px-4";
   const initials = (chat?.alias ?? "U")
     .split(/\s+/)
@@ -154,6 +156,19 @@ export function ChatHeader({
     setTtlOpen(false);
     setConfirmDelete(false);
   };
+
+  const relayDotColor =
+    relayStatus === "connected"
+      ? "bg-[#10B981]"
+      : relayStatus === "connecting"
+        ? "bg-[#F59E0B]"
+        : "bg-[#6B7280]";
+  const relayLabel =
+    relayStatus === "connected"
+      ? "Connected"
+      : relayStatus === "connecting"
+        ? "Reconnecting"
+        : "Offline";
 
   return (
     <header
@@ -201,6 +216,27 @@ export function ChatHeader({
             )}
           </div>
         </button>
+
+        {!sandbox && (
+          <button
+            type="button"
+            data-testid="relay-status-pill"
+            onClick={() => {
+              if (relayStatus !== "connected") {
+                reconnectRelay();
+              }
+            }}
+            title={
+              relayStatus === "connected"
+                ? "Relay connected"
+                : "Click to retry relay connection"
+            }
+            className="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--hover)]"
+          >
+            <span className={`h-2 w-2 rounded-full ${relayDotColor}`} aria-hidden="true" />
+            <span>{relayLabel}</span>
+          </button>
+        )}
 
         {!sandbox ? (
           <button

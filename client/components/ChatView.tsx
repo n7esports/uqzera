@@ -160,12 +160,12 @@ export function ChatView({
     () => getChatCanvasStyle(effectiveDoodleTheme, canvasTexture),
     [effectiveDoodleTheme, canvasTexture],
   );
-  const densityClass =
+  const senderSwitchGap =
     messageDensity === "compact"
-      ? "space-y-1.5"
+      ? "mt-2"
       : messageDensity === "comfortable"
-        ? "space-y-5"
-        : "space-y-3";
+        ? "mt-4"
+        : "mt-3";
   const textSizeClass =
     textSize === "sm"
       ? "text-[13px]"
@@ -262,8 +262,16 @@ export function ChatView({
     }
   }, [visibleMessages]);
 
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+
   const handleScroll = useCallback(() => {
     updateStickyDate();
+    const container = scrollContainerRef.current;
+    if (container) {
+      const distanceFromBottom =
+        container.scrollHeight - container.scrollTop - container.clientHeight;
+      setIsScrolledUp(distanceFromBottom > 140);
+    }
     setIsScrolling(true);
     if (scrollIdleTimerRef.current) {
       clearTimeout(scrollIdleTimerRef.current);
@@ -273,10 +281,16 @@ export function ChatView({
     }, 1100);
   }, [updateStickyDate]);
 
+  const scrollToBottom = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    setIsScrolledUp(false);
+  }, []);
+
   useEffect(() => {
     setFocusedMessageId(null);
     setSelectMode(false);
     setSelectedIds([]);
+    setIsScrolledUp(false);
   }, [chatId]);
 
   useEffect(() => {
@@ -284,8 +298,10 @@ export function ChatView({
   }, [updateStickyDate, chatId]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, isPeerTyping]);
+    if (!isScrolledUp) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages.length, isPeerTyping, isScrolledUp]);
 
   useEffect(() => {
     return () => {
@@ -521,13 +537,14 @@ export function ChatView({
         )}
 
         {/* Message List */}
+        <div className="relative flex-1 min-h-0 flex flex-col">
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
           data-doodle-theme={effectiveDoodleTheme}
           data-canvas-texture={canvasTexture}
           style={chatCanvasStyle}
-          className={`relative flex-1 min-h-0 overflow-y-auto p-4 pb-20 md:pb-4 ${densityClass} ${textSizeClass} custom-scrollbar`}
+          className={`relative flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 md:px-8 py-4 pb-20 md:pb-4 ${textSizeClass} custom-scrollbar`}
         >
           {/* Focused Message Backdrop Blur Overlay (sits behind z-50 lifted bubble) */}
           {focusedMessageId && (
@@ -541,11 +558,11 @@ export function ChatView({
 
           {/* Sticky Floating Translucent Date Pill */}
           {activeDatePill && (
-            <div className="sticky top-1 z-10 pointer-events-none flex justify-center">
+            <div className="sticky top-2 z-20 pointer-events-none flex justify-center mb-2">
               <div
                 aria-live="polite"
-                className={`rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_86%,transparent)] backdrop-blur-md px-3 py-1 font-mono text-[10px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-card)] transition-opacity duration-200 ${
-                  isScrolling ? "opacity-100" : "opacity-85"
+                className={`rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_88%,transparent)] backdrop-blur-md px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-card)] transition-opacity duration-200 ${
+                  isScrolling ? "opacity-100" : "opacity-90"
                 }`}
               >
                 {activeDatePill}
@@ -554,13 +571,22 @@ export function ChatView({
           )}
 
           <div className="flex justify-center mb-3">
-            <div className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1 flex items-center gap-1.5">
-              <Lock className="h-3 w-3 text-[var(--accent)]" strokeWidth={2} aria-hidden="true" />
-              <span className="font-mono text-[10px] text-[var(--text-secondary)] uppercase tracking-[0.08em]">
+            <div className="rounded-full border border-[var(--border)]/70 bg-[var(--surface-subtle)]/75 px-3 py-1 flex items-center gap-1.5 opacity-80">
+              <Lock className="h-3 w-3 text-[var(--accent)]" strokeWidth={1.8} aria-hidden="true" />
+              <span className="text-[11px] font-medium text-[var(--text-secondary)] tracking-wide">
                 {sandbox ? "Local Demo Sandbox · Encrypted SQLite" : "End-to-end encrypted"}
               </span>
             </div>
           </div>
+
+          {!sandbox && chat.kind === "direct" && chat.requestStatus === "pending" && (
+            <div
+              data-testid="pending-acceptance-banner"
+              className="mx-auto mb-3 max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/90 px-3.5 py-2 text-center text-xs text-[var(--text-secondary)]"
+            >
+              Pending acceptance. Messages are encrypted and queued until {chat.alias} accepts your contact request.
+            </div>
+          )}
 
           {visibleMessages.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
@@ -579,33 +605,39 @@ export function ChatView({
               </p>
             </div>
           ) : (
-            visibleMessages.map((msg: ChatMessage, index: number) => {
-              const prevMsg = index > 0 ? visibleMessages[index - 1] : null;
-              const showDayDivider =
-                prevMsg !== null && getDateKey(prevMsg.timestamp) !== getDateKey(msg.timestamp);
-              return (
-                <div key={msg.id} className="space-y-3">
-                  {showDayDivider && (
-                    <div className="flex justify-center py-1">
-                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                        {formatDatePill(msg.timestamp)}
-                      </span>
-                    </div>
-                  )}
-                  <MessageBubble
-                    message={msg}
-                    isMe={msg.outgoing}
-                    senderAlias={chat.alias}
-                    selectMode={selectMode}
-                    selected={selectedIds.includes(msg.id)}
-                    onToggleSelect={handleToggleSelect}
-                    isFocused={focusedMessageId === msg.id}
-                    onRequestFocus={handleRequestFocus}
-                    onDismissFocus={handleDismissFocus}
-                  />
-                </div>
-              );
-            })
+            <div className="flex flex-col">
+              {visibleMessages.map((msg: ChatMessage, index: number) => {
+                const prevMsg = index > 0 ? visibleMessages[index - 1] : null;
+                const showDayDivider =
+                  prevMsg !== null && getDateKey(prevMsg.timestamp) !== getDateKey(msg.timestamp);
+                const sameSenderAsPrev =
+                  prevMsg !== null && !showDayDivider && prevMsg.outgoing === msg.outgoing;
+                const spacingClass =
+                  index === 0 ? "" : sameSenderAsPrev ? "mt-1" : senderSwitchGap;
+                return (
+                  <div key={msg.id} className={spacingClass}>
+                    {showDayDivider && (
+                      <div className="flex justify-center py-2">
+                        <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                          {formatDatePill(msg.timestamp)}
+                        </span>
+                      </div>
+                    )}
+                    <MessageBubble
+                      message={msg}
+                      isMe={msg.outgoing}
+                      senderAlias={chat.alias}
+                      selectMode={selectMode}
+                      selected={selectedIds.includes(msg.id)}
+                      onToggleSelect={handleToggleSelect}
+                      isFocused={focusedMessageId === msg.id}
+                      onRequestFocus={handleRequestFocus}
+                      onDismissFocus={handleDismissFocus}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           )}
 
           {/* Live Peer Typing Indicator */}
@@ -613,7 +645,7 @@ export function ChatView({
             <div
               role="status"
               aria-label={`${chat.alias} is typing`}
-              className="uqz-msg-in flex items-center justify-start"
+              className="uqz-msg-in mt-3 flex items-center justify-start"
             >
               <div className="inline-flex items-center gap-1.5 rounded-xl rounded-tl-sm border border-[var(--bubble-in-border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-[var(--shadow-card)]">
                 <span
@@ -633,6 +665,37 @@ export function ChatView({
           )}
 
           <div ref={messagesEndRef} />
+        </div>
+
+        {/* Floating Jump-to-Bottom Button */}
+        {isScrolledUp && (
+          <button
+            type="button"
+            data-testid="jump-to-bottom"
+            onClick={scrollToBottom}
+            aria-label="Scroll to latest messages"
+            className="absolute bottom-4 right-5 z-20 flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--text-primary)] shadow-[var(--shadow-card)] transition-colors hover:bg-[var(--hover)]"
+          >
+            {chat.unreadCount > 0 && (
+              <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E] tabular-nums">
+                {chat.unreadCount}
+              </span>
+            )}
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+        )}
         </div>
 
         {/* Composer Dock */}

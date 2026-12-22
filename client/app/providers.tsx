@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { Suspense, useEffect } from "react";
 import { ThemeProvider } from "../components/providers/ThemeProvider";
 import { DeviceSetupGate } from "../components/onboarding/DeviceSetupGate";
 import { WorkspaceEffectsProvider } from "../components/providers/WorkspaceEffectsProvider";
+import { RouteProgressBar } from "../components/shell/RouteProgressBar";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -40,6 +41,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   return (
     <ThemeProvider>
+      <Suspense fallback={null}>
+        <RouteProgressBar />
+      </Suspense>
       <DeviceSetupGate>
         <WorkspaceEffectsProvider>{children}</WorkspaceEffectsProvider>
       </DeviceSetupGate>

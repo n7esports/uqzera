@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Bell,
   Volume2,
@@ -10,6 +10,12 @@ import {
   Terminal,
 } from "lucide-react";
 import { useSettingsStore } from "../../store/useSettingsStore";
+import {
+  getNotificationPermissionState,
+  isIosStandaloneHintNeeded,
+  requestNotificationPermissionFromGesture,
+  type NotificationPermissionState,
+} from "../../lib/notifications";
 
 function ToggleSwitch({
   checked,
@@ -62,17 +68,61 @@ export default function Notifications() {
   const cryptoInspectorMode = useSettingsStore((s) => s.cryptoInspectorMode);
   const setCryptoInspectorMode = useSettingsStore((s) => s.setCryptoInspectorMode);
 
+  const [permission, setPermission] = useState<NotificationPermissionState>("default");
+  const [showIosHint, setShowIosHint] = useState(false);
+
+  useEffect(() => {
+    setPermission(getNotificationPermissionState());
+    setShowIosHint(isIosStandaloneHintNeeded());
+  }, []);
+
+  const handleToggleDesktopAlerts = async () => {
+    const next = !notificationsEnabled;
+    if (next) {
+      const current = getNotificationPermissionState();
+      if (current === "default") {
+        const result = await requestNotificationPermissionFromGesture();
+        setPermission(result);
+        setNotificationsEnabled(result === "granted");
+        return;
+      }
+      setPermission(current);
+      if (current === "denied" || current === "unsupported") {
+        setNotificationsEnabled(false);
+        return;
+      }
+    }
+    setNotificationsEnabled(next);
+  };
+
+  const permissionBadgeLabel =
+    permission === "granted"
+      ? "Granted"
+      : permission === "denied"
+        ? "Denied"
+        : permission === "unsupported"
+          ? "Unsupported"
+          : "Default";
+
   return (
     <div className="space-y-5">
       {/* Message Notifications (NO call alerts) */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
-        <div>
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-            Message Notifications
-          </h3>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Manage desktop message alerts, sounds, and lock-screen preview privacy.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Message Notifications
+            </h3>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Manage desktop message alerts, sounds, and lock-screen preview privacy.
+            </p>
+          </div>
+          <span
+            data-testid="notification-permission-status"
+            className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+          >
+            Permission: {permissionBadgeLabel}
+          </span>
         </div>
 
         <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
@@ -83,14 +133,25 @@ export default function Notifications() {
                 Desktop Message Alerts
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
-                Show browser notifications when encrypted messages arrive.
+                Show browser notifications when encrypted messages arrive while this tab is unfocused.
               </p>
+              {permission === "denied" && (
+                <p className="mt-1 text-[11px] text-[var(--danger)]">
+                  Notifications are blocked in your browser site settings. Re-enable them in site permissions to receive alerts.
+                </p>
+              )}
+              {showIosHint && (
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  On iOS Safari, tap Share then &ldquo;Add to Home Screen&rdquo; to enable PWA notifications.
+                </p>
+              )}
             </div>
           </div>
           <ToggleSwitch
             checked={notificationsEnabled}
-            onChange={() => setNotificationsEnabled(!notificationsEnabled)}
+            onChange={() => void handleToggleDesktopAlerts()}
             label="Toggle Desktop Message Alerts"
+            testId="toggle-desktop-notifications"
           />
         </div>
 

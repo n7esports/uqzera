@@ -459,14 +459,26 @@ function processRelayRequest(request, respond, socket = null) {
       respond(errorResponse("Invalid delivery receipt"));
       return true;
     }
-    if (
-      !pushRoute(request.recipientPubKey, request.id, {
-        type: "receipt",
-        id: request.id,
-        messageId: request.messageId,
-        status: request.status,
-      })
-    ) {
+    const forwardedReceipt = {
+      type: "receipt",
+      id: request.id,
+      messageId: request.messageId,
+      status: request.status,
+      recipientPubKey: request.recipientPubKey,
+      ...(typeof request.senderPubKey === "string"
+        ? { senderPubKey: request.senderPubKey }
+        : {}),
+      ...(typeof request.senderEncryptionPubKey === "string"
+        ? { senderEncryptionPubKey: request.senderEncryptionPubKey }
+        : {}),
+      ...(Number.isSafeInteger(request.timestamp)
+        ? { timestamp: request.timestamp }
+        : {}),
+      ...(typeof request.signature === "string"
+        ? { signature: request.signature }
+        : {}),
+    };
+    if (!pushRoute(request.recipientPubKey, request.id, forwardedReceipt)) {
       respond(errorResponse("Recipient queue is full"));
       return true;
     }
