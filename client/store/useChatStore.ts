@@ -8,6 +8,7 @@ import * as sqliteStore from "../lib/sqliteStore";
 import { getRelayUrl } from "../lib/contracts/relayClient";
 import {
   buildEnvelope,
+  buildSignedReceipt,
   createRatchetSession,
   decodeBytes,
   encodeBytes,
@@ -19,6 +20,7 @@ import {
   type InnerPayload as ProtocolInnerPayload,
   type RatchetSession,
   type SignedEnvelope,
+  type SignedReceipt,
 } from "../lib/protocol";
 import { transportManager } from "../lib/transport";
 import { EncryptedOutbox } from "../lib/outbox";
@@ -29,10 +31,28 @@ export type { ChatMessage, ChatSummary, MessageStatus, MessageReplyRef, PendingR
 
 export const SANDBOX_CHAT_ID = "sandbox-demo";
 export const SANDBOX_SEEDED_STORAGE_KEY = "uqzera.sandbox.seeded";
+export const ACCEPTED_PEERS_STORAGE_KEY = "uqzera.accepted-peers.v1";
 const SANDBOX_PUBKEY = "uqz1.sandbox.local.demo";
 const SANDBOX_SEED_MSG_1_ID = "sandbox-seed-1";
 const SANDBOX_SEED_MSG_2_ID = "sandbox-seed-2";
 const SANDBOX_SEED_MSG_3_ID = "sandbox-seed-3";
+
+export const MESSAGE_STATUS_RANK: Record<MessageStatus, number> = {
+  queued: 0,
+  sent: 1,
+  relayAccepted: 1,
+  delivered: 2,
+  read: 3,
+};
+
+export function advanceMessageStatus(
+  current: MessageStatus,
+  next: MessageStatus,
+): MessageStatus {
+  return (MESSAGE_STATUS_RANK[next] ?? 0) > (MESSAGE_STATUS_RANK[current] ?? 0)
+    ? next
+    : current;
+}
 
 export function isSandboxChat(
   chat: Pick<ChatSummary, "id"> | null | undefined,
@@ -83,6 +103,7 @@ export interface ChatState {
   acceptPendingRequest: (senderKey: string, nickname?: string) => Promise<void>;
   dismissPendingRequest: (senderKey: string) => void;
   setRelayStatus: (status: "disconnected" | "connecting" | "connected" | "error") => void;
+  reconnectRelay: () => void;
   setActiveChat: (chatId: string | null) => void;
   broadcastTyping: (chatId: string, isTyping: boolean) => void;
   setTyping: (chatId: string, isTyping: boolean) => void;
@@ -91,6 +112,7 @@ export interface ChatState {
   loadChats: () => Promise<void>;
   deleteChat: (chatId: string) => Promise<void>;
   markAsRead: (chatId: string) => Promise<void>;
+  flushReadReceipts: (chatId?: string | null) => Promise<void>;
   markAllAsRead: () => Promise<void>;
   ensurePrivateNotes: () => Promise<ChatSummary>;
   updateChat: (chatId: string, patch: Partial<ChatSummary>) => Promise<ChatSummary | null>;
@@ -340,6 +362,176 @@ function clearSensitiveMemoryState(): void {
   });
 }
 
+const sentReceiptKeys = new Set<string>();
+
+function readAcceptedPeers(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(ACCEPTED_PEERS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string" && v.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function markPeerAccepted(...keys: Array<string | undefined>): void {
+  if (typeof window === "undefined") return;
+  const valid = keys.filter((k): k is string => Boolean(k && k.trim()));
+  if (valid.length === 0) return;
+  try {
+    const set = readAcceptedPeers();
+    let changed = false;
+    for (const k of valid) {
+      if (!set.has(k)) {
+        set.add(k);
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.localStorage.setItem(
+        ACCEPTED_PEERS_STORAGE_KEY,
+        JSON.stringify(Array.from(set)),
+      );
+    }
+  } catch {
+    // Ignore localStorage quota/private mode errors.
+  }
+}
+
+function isPeerAccepted(recipientPubKey: string, peerSigningPubKey?: string): boolean {
+  const accepted = readAcceptedPeers();
+  return (
+    accepted.has(recipientPubKey) ||
+    Boolean(peerSigningPubKey && accepted.has(peerSigningPubKey))
+  );
+}
+
+function isTabVisibleAndFocused(): boolean {
+  if (typeof document === "undefined") return true;
+  if (document.visibilityState !== "visible") return false;
+  if (typeof document.hasFocus === "function") {
+    return document.hasFocus();
+  }
+  return true;
+}
+
+async function emitReceiptForMessage(
+  chat: Pick<ChatSummary, "id" | "kind" | "recipientPubKey" | "peerSigningPubKey">,
+  messageId: string,
+  status: "delivered" | "read",
+): Promise<void> {
+  if (isSandboxChat(chat) || chat.kind !== "direct") return;
+  if (status === "read" && !useSettingsStore.getState().readReceipts) return;
+  const dedupeKey = `${status}:${messageId}`;
+  if (sentReceiptKeys.has(dedupeKey)) return;
+  const { identity } = useVaultStore.getState();
+  if (!identity) return;
+  const routeKey = chat.peerSigningPubKey || chat.recipientPubKey;
+  const routeKeyBytes = routeKey ? tryDecode32ByteKey(routeKey) : null;
+  if (!routeKeyBytes) return;
+  sentReceiptKeys.add(dedupeKey);
+  if (sentReceiptKeys.size > 5000) {
+    const oldest = sentReceiptKeys.values().next().value;
+    if (oldest !== undefined) sentReceiptKeys.delete(oldest);
+  }
+  try {
+    const receipt = await buildSignedReceipt(
+      messageId,
+      status,
+      identity,
+      routeKeyBytes,
+    );
+    await transportManager.sendReceipt(receipt);
+  } catch {
+    sentReceiptKeys.delete(dedupeKey);
+  } finally {
+    routeKeyBytes.fill(0);
+  }
+}
+
+async function flushReadReceiptsForChat(chatId: string): Promise<void> {
+  if (!isTabVisibleAndFocused()) return;
+  const state = useChatStore.getState();
+  const chat = state.chats.find((c) => c.id === chatId);
+  if (!chat || isSandboxChat(chat) || chat.kind !== "direct") return;
+  const list = state.messagesMap[chatId] || [];
+  const unreadIncoming = list.filter((m) => !m.outgoing && m.status !== "read");
+  if (unreadIncoming.length === 0) return;
+
+  const updatedIds = new Set<string>();
+  for (const msg of unreadIncoming) {
+    updatedIds.add(msg.id);
+    void emitReceiptForMessage(chat, msg.id, "read");
+  }
+
+  const readAt = Date.now();
+  useChatStore.setState((prev) => ({
+    messagesMap: {
+      ...prev.messagesMap,
+      [chatId]: (prev.messagesMap[chatId] || []).map((m) =>
+        updatedIds.has(m.id) ? { ...m, status: "read" as const, readAt } : m,
+      ),
+    },
+  }));
+
+  for (const msg of unreadIncoming) {
+    void sqliteStore
+      .saveMessage({ ...msg, status: "read", readAt } as any)
+      .catch(() => {});
+  }
+}
+
+async function handleIncomingReceipt(receipt: SignedReceipt): Promise<void> {
+  if (!hasDeviceKeys()) return;
+  const state = useChatStore.getState();
+  const matchedChat = state.chats.find(
+    (c) =>
+      c.peerSigningPubKey === receipt.senderPubKey ||
+      c.recipientPubKey === receipt.senderEncryptionPubKey,
+  );
+  if (!matchedChat) return;
+
+  markPeerAccepted(matchedChat.recipientPubKey, matchedChat.peerSigningPubKey, receipt.senderPubKey);
+
+  const list = state.messagesMap[matchedChat.id] || [];
+  const target = list.find((m) => m.id === receipt.messageId && m.outgoing);
+  if (!target) return;
+
+  const nextStatus = advanceMessageStatus(target.status, receipt.status);
+  const needsChatAccept = matchedChat.requestStatus !== "accepted";
+  if (nextStatus === target.status && !needsChatAccept) return;
+
+  const updatedMsg = {
+    ...target,
+    status: nextStatus,
+    ...(nextStatus === "read" && !target.readAt ? { readAt: Date.now() } : {}),
+  };
+  const updatedChat: ChatSummary = needsChatAccept
+    ? { ...matchedChat, requestStatus: "accepted" }
+    : matchedChat;
+
+  useChatStore.setState((prev) => ({
+    chats: needsChatAccept
+      ? prev.chats.map((c) => (c.id === matchedChat.id ? updatedChat : c))
+      : prev.chats,
+    messagesMap: {
+      ...prev.messagesMap,
+      [matchedChat.id]: (prev.messagesMap[matchedChat.id] || []).map((m) =>
+        m.id === receipt.messageId ? updatedMsg : m,
+      ),
+    },
+  }));
+
+  await initVaultSqlite().catch(() => {});
+  await sqliteStore.saveMessage(updatedMsg as any).catch(() => {});
+  if (needsChatAccept) {
+    await sqliteStore.saveChat(updatedChat).catch(() => {});
+  }
+}
+
 async function storeDecryptedIncomingMessage(
   chat: ChatSummary,
   packet: SignedEnvelope,
@@ -351,14 +543,17 @@ async function storeDecryptedIncomingMessage(
   const messageTimestamp = Number.isSafeInteger(packet.envelope.timestamp)
     ? packet.envelope.timestamp
     : Date.now();
+  const isActive = useChatStore.getState().activeChatId === chat.id;
+  const visibleAndFocused = isActive && isTabVisibleAndFocused();
   const newMessage = {
     id: packet.id,
     chatId: chat.id,
     senderPubKey: packet.senderPubKey,
     content: payload.content,
     type: payload.type === "system" ? "system" : payload.attachment ? "attachment" : "text",
-    status: "delivered" as const,
+    status: visibleAndFocused ? ("read" as const) : ("delivered" as const),
     timestamp: messageTimestamp,
+    ...(visibleAndFocused ? { readAt: Date.now() } : {}),
     outgoing: false,
     ...(payload.ephemeralTimer !== undefined ? { ephemeralTimer: payload.ephemeralTimer } : {}),
   };
@@ -368,23 +563,27 @@ async function storeDecryptedIncomingMessage(
     return;
   }
 
-  const isActive = useChatStore.getState().activeChatId === chat.id;
+  markPeerAccepted(chat.recipientPubKey, chat.peerSigningPubKey, packet.senderPubKey);
+
   const updatedChat: ChatSummary = {
     ...chat,
     peerSigningPubKey: chat.peerSigningPubKey || packet.senderPubKey,
+    requestStatus: "accepted",
     updatedAt: Math.max(chat.updatedAt, messageTimestamp),
-    unreadCount: isActive ? 0 : chat.unreadCount + 1,
+    unreadCount: visibleAndFocused ? 0 : chat.unreadCount + 1,
   };
   await sqliteStore.saveChat(updatedChat);
   if (!hasDeviceKeys()) {
     return;
   }
 
+  let inserted = false;
   useChatStore.setState((state) => {
     const existing = state.messagesMap[chat.id] || [];
     if (existing.some((m) => m.id === packet.id)) {
       return state;
     }
+    inserted = true;
     return {
       chats: state.chats.map((c) => (c.id === chat.id ? updatedChat : c)),
       messagesMap: {
@@ -393,6 +592,37 @@ async function storeDecryptedIncomingMessage(
       },
     };
   });
+
+  if (inserted) {
+    void emitReceiptForMessage(updatedChat, packet.id, "delivered");
+    if (visibleAndFocused) {
+      void emitReceiptForMessage(updatedChat, packet.id, "read");
+    } else if (typeof window !== "undefined") {
+      // Trigger browser notification + toast + subtle chime when unfocused or different chat.
+      const settings = useSettingsStore.getState();
+      const showPreview = !settings.hideNotificationPreviews;
+      if (!updatedChat.mutedForever && !(updatedChat.mutedUntil && updatedChat.mutedUntil > Date.now())) {
+        useChatStore.getState().showToast({
+          id: `msg-${packet.id}`,
+          message: showPreview
+            ? `${updatedChat.alias}: ${payload.content.slice(0, 60)}`
+            : `New message from ${updatedChat.alias}`,
+          type: "info",
+        });
+        void import("../lib/notifications")
+          .then((mod) =>
+            mod.notifyIncomingMessage({
+              senderAlias: updatedChat.alias,
+              preview: showPreview ? payload.content : undefined,
+              chatId: updatedChat.id,
+              playSound: settings.notificationSounds,
+              enabled: settings.notificationsEnabled,
+            }),
+          )
+          .catch(() => {});
+      }
+    }
+  }
 }
 
 async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
@@ -446,14 +676,27 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
 
   if (!matchedChat) {
     useChatStore.setState((prev) => {
-      if (
-        prev.pendingRequests.some(
-          (r) =>
-            r.senderPubKey === packet.senderPubKey ||
-            r.senderEncryptionPubKey === packet.senderEncryptionPubKey,
-        )
-      ) {
-        return prev;
+      const existingIndex = prev.pendingRequests.findIndex(
+        (r) =>
+          r.senderPubKey === packet.senderPubKey ||
+          r.senderEncryptionPubKey === packet.senderEncryptionPubKey,
+      );
+      if (existingIndex !== -1) {
+        const existingReq = prev.pendingRequests[existingIndex];
+        const prevPackets = Array.isArray(existingReq.packets)
+          ? existingReq.packets
+          : existingReq.packet
+            ? [existingReq.packet]
+            : [];
+        if (prevPackets.some((p: any) => p?.id === packet.id)) {
+          return prev;
+        }
+        const nextRequests = [...prev.pendingRequests];
+        nextRequests[existingIndex] = {
+          ...existingReq,
+          packets: [...prevPackets, packet].slice(-50),
+        };
+        return { pendingRequests: nextRequests };
       }
       return {
         pendingRequests: [
@@ -462,6 +705,7 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
             senderEncryptionPubKey: packet.senderEncryptionPubKey,
             senderPubKey: packet.senderPubKey,
             packet,
+            packets: [packet],
             receivedAt: packet.envelope.timestamp || Date.now(),
           },
         ],
@@ -504,9 +748,12 @@ function startTransportIfReady(): void {
           let changed = false;
           for (const [cid, list] of Object.entries(state.messagesMap)) {
             nextMap[cid] = list.map((m) => {
-              if (m.id === messageId && m.status === "queued") {
-                changed = true;
-                return { ...m, status: "relayAccepted" as const };
+              if (m.id === messageId) {
+                const nextStatus = advanceMessageStatus(m.status, "relayAccepted");
+                if (nextStatus !== m.status) {
+                  changed = true;
+                  return { ...m, status: nextStatus };
+                }
               }
               return m;
             });
@@ -523,6 +770,7 @@ function startTransportIfReady(): void {
     ownSigningPubKey,
     {
       onMessage: (packet) => handleIncomingEnvelope(packet),
+      onReceipt: (receipt) => handleIncomingReceipt(receipt),
       onConnectionChange: (status) => {
         useChatStore.setState((state) => ({
           relayStatus: status,
@@ -654,37 +902,58 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const alias =
       nickname?.trim() || `Contact ${senderKey.slice(0, 8)}`;
     const recipientPubKey = request?.senderEncryptionPubKey ?? senderKey;
+    const peerSigningPubKey = request?.senderPubKey ?? senderKey;
 
     await initVaultSqlite();
-    const newChat: ChatSummary = {
-      id: generateId("chat"),
-      recipientPubKey,
-      peerSigningPubKey: request?.senderPubKey ?? senderKey,
-      alias,
-      unreadCount: 0,
-      updatedAt: Date.now(),
-      kind: "direct",
-      pinned: false,
-    };
+    markPeerAccepted(recipientPubKey, peerSigningPubKey);
 
-    await sqliteStore.saveChat(newChat);
+    const existingChat = get().chats.find(
+      (c) =>
+        c.recipientPubKey === recipientPubKey ||
+        (Boolean(c.peerSigningPubKey) && c.peerSigningPubKey === peerSigningPubKey),
+    );
+    const targetChat: ChatSummary = existingChat
+      ? { ...existingChat, requestStatus: "accepted", updatedAt: Date.now() }
+      : {
+          id: generateId("chat"),
+          recipientPubKey,
+          peerSigningPubKey,
+          alias,
+          unreadCount: 0,
+          updatedAt: Date.now(),
+          kind: "direct",
+          pinned: false,
+          requestStatus: "accepted",
+        };
+
+    await sqliteStore.saveChat(targetChat);
     set((state) => ({
-      chats: [...state.chats, newChat],
+      chats: existingChat
+        ? state.chats.map((c) => (c.id === targetChat.id ? targetChat : c))
+        : [...state.chats, targetChat],
       pendingRequests: state.pendingRequests.filter(
         (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
       ),
       isLoading: false,
     }));
 
-    if (request?.packet) {
-      const packet = request.packet as SignedEnvelope;
+    const queuedPackets: SignedEnvelope[] = Array.isArray(request?.packets) && request.packets.length > 0
+      ? (request.packets as SignedEnvelope[])
+      : request?.packet
+        ? [request.packet as SignedEnvelope]
+        : [];
+    if (queuedPackets.length > 0) {
       const { identity } = useVaultStore.getState();
-      if (identity && (await verifySignedEnvelope(packet))) {
-        try {
-          const payload = await openEnvelope(packet.envelope, identity);
-          await storeDecryptedIncomingMessage(newChat, packet, payload);
-        } catch {
-          // Ignore unreadable initial packet while keeping the accepted contact.
+      if (identity) {
+        for (const packet of queuedPackets) {
+          if (await verifySignedEnvelope(packet)) {
+            try {
+              const payload = await openEnvelope(packet.envelope, identity);
+              await storeDecryptedIncomingMessage(targetChat, packet, payload);
+            } catch {
+              // Ignore unreadable initial packet while keeping the accepted contact.
+            }
+          }
         }
       }
     }
@@ -698,6 +967,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
   setRelayStatus: (status) =>
     set({ relayStatus: status, isRelayConnected: status === "connected" }),
+  reconnectRelay: () => {
+    transportStartedForKey = null;
+    stopTransport();
+    startTransportIfReady();
+  },
 
   loadChats: async () => {
     try {
@@ -747,7 +1021,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         messagesMap[SANDBOX_CHAT_ID] = seeded.messages;
       }
 
-      set({ chats: mergedChats, messagesMap, notes, searchQuery: "", isLoading: false, error: null });
+      // Hydrate accepted peer status across reloads.
+      const hydratedChats = mergedChats.map((c) => {
+        if (c.kind !== "direct" || isSandboxChat(c)) return c;
+        const hasIncoming = (messagesMap[c.id] || []).some((m) => !m.outgoing);
+        if (hasIncoming || c.requestStatus === "accepted" || isPeerAccepted(c.recipientPubKey, c.peerSigningPubKey)) {
+          markPeerAccepted(c.recipientPubKey, c.peerSigningPubKey);
+          return c.requestStatus === "accepted" ? c : { ...c, requestStatus: "accepted" as const };
+        }
+        return c;
+      });
+
+      set({ chats: hydratedChats, messagesMap, notes, searchQuery: "", isLoading: false, error: null });
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : "Failed to load chats",
@@ -757,8 +1042,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   addContact: async (alias: string, recipientPubKey: string, peerSigningPubKey?: string) => {
+    const existing = get().chats.find(
+      (c) =>
+        c.recipientPubKey === recipientPubKey ||
+        (Boolean(peerSigningPubKey) && c.peerSigningPubKey === peerSigningPubKey),
+    );
+    if (existing) {
+      return existing;
+    }
+
     const defaultTtlPreset = useSettingsStore.getState().defaultTtl;
     const defaultDisappearingMs = (DEFAULT_TTL_SECONDS[defaultTtlPreset] ?? 0) * 1000;
+    const accepted = isPeerAccepted(recipientPubKey, peerSigningPubKey);
     const newChat: ChatSummary = {
       id: generateId("chat"),
       recipientPubKey,
@@ -768,6 +1063,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       updatedAt: Date.now(),
       kind: "direct",
       pinned: false,
+      requestStatus: accepted ? "accepted" : "pending",
       ...(defaultDisappearingMs > 0 ? { disappearingMs: defaultDisappearingMs } : {}),
     };
 
@@ -1096,6 +1392,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     } else {
       set({ activeChatId: chatId });
     }
+    if (chatId) {
+      void flushReadReceiptsForChat(chatId);
+    }
   },
 
   broadcastTyping: (chatId, isTyping) => {
@@ -1141,11 +1440,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (stored && stored.unreadCount !== 0) {
         await sqliteStore.saveChat({ ...stored, unreadCount: 0 });
       }
+      await flushReadReceiptsForChat(chatId);
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : "Failed to mark as read",
       });
     }
+  },
+
+  flushReadReceipts: async (chatId) => {
+    const targetId = chatId ?? get().activeChatId;
+    if (!targetId) return;
+    await flushReadReceiptsForChat(targetId);
   },
 
   markAllAsRead: async () => {

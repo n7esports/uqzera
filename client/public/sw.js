@@ -6,7 +6,7 @@
 //  - Navigations and the manifest are network-first with a clean offline fallback.
 //  - Other assets use stale-while-revalidate. Nothing stores message content.
 
-const SHELL_CACHE = 'UQZERA-shell-v1';
+const SHELL_CACHE = 'UQZERA-shell-v2';
 const SHELL_ASSETS = ['/', '/manifest.json', '/favicon.svg'];
 // F-42: strict TTL for the offline navigation fallback (1 hour).
 const SHELL_TTL_MS = 60 * 60 * 1000;
@@ -15,6 +15,18 @@ function offlineShell() {
   return new Response(
     '<!doctype html><meta charset="utf-8"><title>UQZERA</title><p>Offline. Reconnect to open UQZERA.</p>',
     { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+  );
+}
+
+function isStaticAssetPath(pathname) {
+  return (
+    pathname.startsWith('/_next/static/') ||
+    pathname.startsWith('/icons/') ||
+    pathname === '/favicon.svg' ||
+    pathname === '/favicon.ico' ||
+    pathname === '/icon-192.png' ||
+    pathname === '/icon-512.png' ||
+    /\.(?:css|js|mjs|woff2?|png|jpg|jpeg|webp|svg|ico)$/i.test(pathname)
   );
 }
 
@@ -58,7 +70,11 @@ self.addEventListener('fetch', (event) => {
   if (
     url.pathname.startsWith('/_next/webpack-hmr') ||
     url.pathname.startsWith('/__nextjs') ||
-    url.searchParams.has('_rsc')
+    url.pathname.startsWith('/_next/data/') ||
+    url.searchParams.has('_rsc') ||
+    request.headers.get('rsc') === '1' ||
+    request.headers.get('next-router-prefetch') === '1' ||
+    request.headers.get('purpose') === 'prefetch'
   ) return;
 
   const isWebSocket =
@@ -72,12 +88,11 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     request.headers.get('accept')?.includes('text/event-stream');
   if (bypassCache) {
-    event.respondWith(fetch(request, { cache: 'no-store' }));
     return;
   }
 
-  // Navigations and manifest: network-first. F-39/F-42: authenticated HTML is
-  // never persisted; only cacheable responses get a TTL-stamped offline copy.
+  // Navigations and manifest: network-first with clean offline fallback.
+  // Never resolve event.respondWith() with Response.error().
   if (request.mode === 'navigate' || url.pathname === '/manifest.json') {
     const isManifest = url.pathname === '/manifest.json';
     const key = isManifest ? '/manifest.json' : '/';
@@ -87,6 +102,7 @@ self.addEventListener('fetch', (event) => {
           const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
           const mustNotStore =
             !response.ok ||
+            response.type === 'opaqueredirect' ||
             cacheControl.includes('no-store') ||
             cacheControl.includes('no-cache') ||
             cacheControl.includes('private');
@@ -103,25 +119,39 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(async () => {
-          const cache = await caches.open(SHELL_CACHE);
-          const cached = await cache.match(key);
-          if (!cached) return isManifest ? Response.error() : offlineShell();
-          if (isManifest) return cached;
-          const stamp = await cache.match('/__shell_cached_at');
-          const cachedAt = stamp ? Number(await stamp.text()) : 0;
-          // Expired shells are dropped instead of served as stale HTML.
-          if (!cachedAt || Date.now() - cachedAt > SHELL_TTL_MS) {
-            void cache.delete('/');
-            void cache.delete('/__shell_cached_at');
+          try {
+            const cache = await caches.open(SHELL_CACHE);
+            const cached = await cache.match(key);
+            if (!cached) {
+              return isManifest
+                ? new Response('{}', {
+                    status: 503,
+                    headers: { 'Content-Type': 'application/manifest+json' },
+                  })
+                : offlineShell();
+            }
+            if (isManifest) return cached;
+            const stamp = await cache.match('/__shell_cached_at');
+            const cachedAt = stamp ? Number(await stamp.text()) : 0;
+            // Expired shells are dropped instead of served as stale HTML.
+            if (!cachedAt || Date.now() - cachedAt > SHELL_TTL_MS) {
+              void cache.delete('/');
+              void cache.delete('/__shell_cached_at');
+              return offlineShell();
+            }
+            return cached;
+          } catch {
             return offlineShell();
           }
-          return cached;
         })
     );
     return;
   }
 
-  // Static assets: stale-while-revalidate.
+  // Only cache static assets with stale-while-revalidate; let other route
+  // requests pass through to the network natively.
+  if (!isStaticAssetPath(url.pathname)) return;
+
   event.respondWith(
     caches.match(request).then((cached) => {
       const network = fetch(request)
@@ -134,7 +164,11 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => cached ?? Response.error());
+        .catch(
+          () =>
+            cached ??
+            new Response('', { status: 503, statusText: 'Service Unavailable' })
+        );
       return cached || network;
     })
   );

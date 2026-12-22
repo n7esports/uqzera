@@ -584,8 +584,10 @@ export default function ChatList({
                 selectChat(chat.id);
               }}
               aria-pressed={selectMode ? isChecked : isActive}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl overflow-hidden text-left transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)] ${
-                isActive && !selectMode ? accentBg : hoverBg
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-r-xl border-l-2 overflow-hidden text-left transition-colors focus:outline-none focus:ring-1 focus:ring-[var(--accent)] ${
+                isActive && !selectMode
+                  ? `border-l-[#10B981] ${accentBg}`
+                  : `border-l-transparent ${hoverBg}`
               }`}
             >
               {selectMode && (

@@ -122,15 +122,32 @@ export default function ChatSidebar({ onOpenChat, onOpenGuide }: ChatSidebarProp
             UQZERA
           </span>
         </div>
-        <span
-          className={`inline-flex shrink-0 items-center gap-1.5 px-2 py-0.5 rounded-full border ${accentBorder} font-mono text-[10px] font-medium ${accentBg} ${accent}`}
+        <button
+          type="button"
+          onClick={() => {
+            const st = useChatStore.getState();
+            if (st.relayStatus !== "connected") {
+              st.reconnectRelay();
+            }
+          }}
+          title="Relay connection status (click to retry when offline)"
+          className={`inline-flex shrink-0 items-center gap-1.5 px-2.5 py-0.5 rounded-full border ${sidebarBorder} text-[11px] font-medium ${textSecondary} hover:bg-[var(--hover)] transition-colors`}
         >
-          <span className="relative flex h-1.5 w-1.5">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-75" />
-            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-current" />
-          </span>
-          P2P Relay
-        </span>
+          <span
+            className={`inline-flex rounded-full h-2 w-2 ${
+              useChatStore.getState().relayStatus === "connected"
+                ? "bg-[#10B981]"
+                : useChatStore.getState().relayStatus === "connecting"
+                  ? "bg-[#F59E0B]"
+                  : "bg-[#6B7280]"
+            }`}
+          />
+          {useChatStore.getState().relayStatus === "connected"
+            ? "Connected"
+            : useChatStore.getState().relayStatus === "connecting"
+              ? "Reconnecting"
+              : "Offline"}
+        </button>
       </div>
 
       {pendingRequests.length > 0 && (

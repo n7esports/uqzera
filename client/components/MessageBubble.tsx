@@ -20,7 +20,6 @@ import { type ChatMessage } from "../types/index";
 import { ClockPendingIcon } from "./icons/outline/ClockPendingIcon";
 import { SingleTickSentIcon } from "./icons/outline/SingleTickSentIcon";
 import { DoubleTickReadIcon } from "./icons/outline/DoubleTickReadIcon";
-import { BlueTicksDeliveredIcon } from "./icons/outline/BlueTicksDeliveredIcon";
 import { FailedMessageIcon } from "./icons/outline/FailedMessageIcon";
 
 type DisplayStatus = ChatMessage["status"] | "failed";
@@ -34,41 +33,97 @@ function formatEphemeral(seconds: number): string {
   return `${Math.max(0, Math.round(seconds))}s`;
 }
 
-function EphemeralRing({ seconds }: { seconds: number }) {
-  const radius = 5;
-  const circumference = 2 * Math.PI * radius;
-  const maxRef = seconds > 3600 ? 86400 : seconds > 300 ? 3600 : 300;
-  const ratio = Math.min(1, Math.max(0.08, seconds / maxRef));
-  const dashOffset = circumference * (1 - ratio);
+function TimestampClock({
+  timestamp,
+  ephemeralSeconds,
+}: {
+  timestamp: number;
+  ephemeralSeconds?: number;
+}) {
+  const formattedTime = new Date(timestamp).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+
+  if (ephemeralSeconds && ephemeralSeconds > 0) {
+    const radius = 4.6;
+    const circumference = 2 * Math.PI * radius;
+    const maxRef = ephemeralSeconds > 3600 ? 86400 : ephemeralSeconds > 300 ? 3600 : 300;
+    const ratio = Math.min(1, Math.max(0.08, ephemeralSeconds / maxRef));
+    const dashOffset = circumference * (1 - ratio);
+    const ttlLabel = formatEphemeral(ephemeralSeconds);
+    const title = `Disappears in ${ttlLabel} · Sent ${formattedTime}`;
+
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-normal tabular-nums text-[var(--text-secondary)]"
+        title={title}
+        aria-label={title}
+      >
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          aria-hidden="true"
+          className="shrink-0"
+        >
+          <circle
+            cx="6"
+            cy="6"
+            r={radius}
+            stroke="var(--border-strong)"
+            strokeWidth="1.5"
+          />
+          <circle
+            cx="6"
+            cy="6"
+            r={radius}
+            stroke="var(--accent)"
+            strokeWidth="1.5"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            strokeLinecap="round"
+            transform="rotate(-90 6 6)"
+          />
+          <path
+            d="M6 3.5V6L7.6 7"
+            stroke="var(--accent)"
+            strokeWidth="1.25"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <span className="text-[10px] text-[var(--accent)]">{ttlLabel}</span>
+        <span>{formattedTime}</span>
+      </span>
+    );
+  }
 
   return (
     <span
-      className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums text-[var(--accent)]"
-      title={`Self-destructs in ${formatEphemeral(seconds)}`}
-      aria-label={`Self-destructs in ${formatEphemeral(seconds)}`}
+      className="inline-flex items-center gap-1 text-[11px] font-normal tabular-nums text-[var(--text-secondary)]"
+      title={`Sent ${new Date(timestamp).toLocaleString()}`}
     >
-      <svg width="12" height="12" viewBox="0 0 12 12" className="-rotate-90" aria-hidden="true">
-        <circle
-          cx="6"
-          cy="6"
-          r={radius}
-          fill="none"
-          stroke="var(--border-strong)"
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 12 12"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 opacity-75"
+      >
+        <circle cx="6" cy="6" r="4.6" stroke="currentColor" strokeWidth="1.5" />
+        <path
+          d="M6 3.5V6L7.7 7.1"
+          stroke="currentColor"
           strokeWidth="1.5"
-        />
-        <circle
-          cx="6"
-          cy="6"
-          r={radius}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="1.5"
-          strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
           strokeLinecap="round"
+          strokeLinejoin="round"
         />
       </svg>
-      <span>{formatEphemeral(seconds)}</span>
+      <span>{formattedTime}</span>
     </span>
   );
 }
@@ -77,32 +132,32 @@ function DeliveryStatus({ status }: { status: DisplayStatus }) {
   const indicators = {
     queued: {
       label: "Sending",
-      className: "text-[var(--text-secondary)]",
-      icon: <ClockPendingIcon width={14} height={14} />,
+      className: "inline-flex items-center text-[var(--text-secondary)]",
+      icon: <ClockPendingIcon width={13} height={13} />,
     },
     relayAccepted: {
-      label: "Relay accepted",
-      className: "text-[var(--text-secondary)]",
-      icon: <DoubleTickReadIcon width={14} height={14} />,
+      label: "Sent",
+      className: "inline-flex items-center text-[var(--text-secondary)]",
+      icon: <SingleTickSentIcon width={14} height={14} />,
     },
     sent: {
       label: "Sent",
-      className: "text-[var(--text-secondary)]",
+      className: "inline-flex items-center text-[var(--text-secondary)]",
       icon: <SingleTickSentIcon width={14} height={14} />,
     },
     delivered: {
       label: "Delivered",
-      className: "text-[var(--accent)]",
-      icon: <BlueTicksDeliveredIcon width={14} height={14} />,
+      className: "inline-flex items-center text-[var(--text-secondary)]",
+      icon: <DoubleTickReadIcon width={15} height={15} />,
     },
     read: {
       label: "Read",
-      className: "text-[var(--accent-soft)]",
-      icon: <DoubleTickReadIcon width={14} height={14} />,
+      className: "inline-flex items-center text-[var(--tick-read)]",
+      icon: <DoubleTickReadIcon width={15} height={15} />,
     },
     failed: {
       label: "Failed to send",
-      className: "text-[var(--danger)]",
+      className: "inline-flex items-center text-[var(--danger)]",
       icon: <FailedMessageIcon width={14} height={14} />,
     },
   } satisfies Record<DisplayStatus, { label: string; className: string; icon: React.ReactNode }>;
@@ -111,6 +166,7 @@ function DeliveryStatus({ status }: { status: DisplayStatus }) {
   return (
     <span
       role="img"
+      data-delivery-status={status}
       aria-label={indicator.label}
       className={indicator.className}
       title={indicator.label}
@@ -235,20 +291,20 @@ function MessageBubble({
   const bubbleRadius = radiusMap[corners] || radiusMap.rounded;
 
   const densityMap: Record<DensityMode, string> = {
-    compact: "px-2.5 py-1.5 text-xs",
-    standard: "px-3.5 py-2 text-sm",
+    compact: "px-3 py-2 text-xs",
+    standard: "px-3.5 py-2.5 text-sm",
   };
   const densityClass = densityMap[density] || densityMap.standard;
 
   const maxWidthMap: Record<DensityMode, string> = {
-    compact: "max-w-[68%]",
-    standard: "max-w-[75%]",
+    compact: "max-w-[68%] sm:max-w-[460px]",
+    standard: "max-w-[75%] sm:max-w-[520px]",
   };
   const maxWidthClass = maxWidthMap[density] || maxWidthMap.standard;
 
   const minWidthMap: Record<DensityMode, string> = {
-    compact: "min-w-[60px]",
-    standard: "min-w-[80px]",
+    compact: "min-w-[84px]",
+    standard: "min-w-[96px]",
   };
   const minWidthClass = minWidthMap[density] || minWidthMap.standard;
 
@@ -377,11 +433,11 @@ function MessageBubble({
           />
         )}
 
-        {/* Hover triggers for outgoing messages (left of bubble) */}
+        {/* Floating emoji reaction trigger for outgoing messages (left of bubble) */}
         {isMe && !selectMode && !focused && (
           <div
-            className={`flex items-center gap-0.5 transition-opacity duration-150 ${
-              menuOpen || pickerOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+            className={`flex items-center transition-opacity duration-150 ${
+              pickerOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
             }`}
           >
             <button
@@ -393,22 +449,9 @@ function MessageBubble({
                 setExpandedPicker(false);
               }}
               aria-label="React to message"
-              className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
+              className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)] transition-colors"
             >
-              <Smile className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((o) => !o);
-                setPickerOpen(false);
-                setExpandedPicker(false);
-              }}
-              aria-label="Message actions"
-              className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
-            >
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              <Smile className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         )}
@@ -558,7 +601,7 @@ function MessageBubble({
           )}
 
           <motion.div
-            className={`uqz-msg-in inline-flex flex-col ${bubbleRadius} ${densityClass} ${minWidthClass} ${bubbleClasses} break-words w-fit transition-transform duration-200 ${
+            className={`uqz-msg-in relative inline-flex flex-col ${bubbleRadius} ${densityClass} ${minWidthClass} ${bubbleClasses} break-words w-fit transition-transform duration-200 ${
               focused ? "scale-[1.015] shadow-[var(--shadow-menu)] ring-1 ring-[var(--accent)]" : ""
             }`}
             drag={isMe && !selectMode && !focused ? "x" : false}
@@ -569,8 +612,38 @@ function MessageBubble({
               }
             }}
           >
+            {/* WhatsApp-style top-right inside-bubble hover menu chevron with soft corner fade */}
+            {!selectMode && !focused && (
+              <div
+                className={`pointer-events-none absolute top-1 right-1 z-10 flex items-center justify-end rounded-tr-lg pl-4 pr-0.5 pt-0.5 pb-1 transition-opacity duration-150 ${
+                  menuOpen
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                }`}
+                style={{
+                  background: isMe
+                    ? "linear-gradient(225deg, var(--bubble-out) 55%, transparent 100%)"
+                    : "linear-gradient(225deg, var(--surface) 55%, transparent 100%)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen((o) => !o);
+                    setPickerOpen(false);
+                    setExpandedPicker(false);
+                  }}
+                  aria-label="Message actions"
+                  className="pointer-events-auto flex h-5 w-5 items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {message.replyTo && (
-              <div className="mb-2 rounded-lg border border-[var(--border)] border-l-2 border-l-[var(--accent)] bg-[var(--surface-subtle)] px-2.5 py-1.5">
+              <div className="mb-2 rounded-lg border border-[var(--border)] border-l-2 border-l-[var(--accent)] bg-[var(--surface-subtle)] px-2.5 py-1.5 pr-6">
                 <p className="font-mono text-[10px] font-medium text-[var(--accent)]">
                   {message.replyTo.alias}
                 </p>
@@ -581,30 +654,24 @@ function MessageBubble({
             )}
 
             <p
-              className={`whitespace-pre-wrap break-words leading-relaxed ${
+              className={`whitespace-pre-wrap break-words pr-5 leading-relaxed ${
                 isMe ? "text-[var(--bubble-out-text)]" : "text-[var(--text-primary)]"
               } ${monospaceKeys ? "font-mono" : ""}`}
             >
               {message.content}
             </p>
 
-            <div className="mt-1 flex items-center justify-end gap-1.5">
+            <div className="mt-1.5 flex items-center justify-end gap-1.5">
               {message.pinned && (
                 <Pin className="h-2.5 w-2.5 text-[var(--text-secondary)]" aria-label="Pinned" />
               )}
               {message.starred && (
                 <Star className="h-2.5 w-2.5 text-[var(--accent)] fill-current" aria-label="Starred" />
               )}
-              {message.ephemeralTimer && message.ephemeralTimer > 0 && (
-                <EphemeralRing seconds={message.ephemeralTimer} />
-              )}
-              <span className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
-                {new Date(message.timestamp).toLocaleTimeString([], {
-                  hour: "numeric",
-                  minute: "2-digit",
-                  hour12: true,
-                })}
-              </span>
+              <TimestampClock
+                timestamp={message.timestamp}
+                ephemeralSeconds={message.ephemeralTimer}
+              />
               {isMe && <DeliveryStatus status={status} />}
             </div>
           </motion.div>
@@ -630,11 +697,11 @@ function MessageBubble({
           )}
         </div>
 
-        {/* Hover triggers for incoming messages (right of bubble) */}
+        {/* Floating emoji reaction trigger for incoming messages (right of bubble) */}
         {!isMe && !selectMode && !focused && (
           <div
-            className={`flex items-center gap-0.5 transition-opacity duration-150 ${
-              menuOpen || pickerOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+            className={`flex items-center transition-opacity duration-150 ${
+              pickerOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
             }`}
           >
             <button
@@ -646,22 +713,9 @@ function MessageBubble({
                 setExpandedPicker(false);
               }}
               aria-label="React to message"
-              className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
+              className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)] transition-colors"
             >
-              <Smile className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((o) => !o);
-                setPickerOpen(false);
-                setExpandedPicker(false);
-              }}
-              aria-label="Message actions"
-              className="flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
-            >
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              <Smile className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         )}

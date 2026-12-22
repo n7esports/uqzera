@@ -183,6 +183,34 @@ export class WebSocketRelayClient implements RelayClient {
     });
   }
 
+  async publishReceipt(receipt: {
+    id: string;
+    messageId: string;
+    status: "delivered" | "read";
+    recipientPubKey: string;
+    senderPubKey?: string;
+    senderEncryptionPubKey?: string;
+    timestamp?: number;
+    signature?: string;
+  }): Promise<void> {
+    if (!this.url) return;
+    await this.sendRequest(
+      {
+        type: "receipt",
+        messageId: receipt.messageId,
+        status: receipt.status,
+        recipientPubKey: receipt.recipientPubKey,
+        ...(receipt.senderPubKey ? { senderPubKey: receipt.senderPubKey } : {}),
+        ...(receipt.senderEncryptionPubKey
+          ? { senderEncryptionPubKey: receipt.senderEncryptionPubKey }
+          : {}),
+        ...(receipt.timestamp !== undefined ? { timestamp: receipt.timestamp } : {}),
+        ...(receipt.signature ? { signature: receipt.signature } : {}),
+      },
+      receipt.id,
+    );
+  }
+
   subscribe(channelId: string, onMessage: (_sealed: string) => void): () => void {
     let handlers = this.subscriptions.get(channelId);
     if (!handlers) {
@@ -439,6 +467,9 @@ export class WebSocketRelayClient implements RelayClient {
       parsed.type === "receipt" &&
       typeof parsed.recipientPubKey === "string"
     ) {
+      if (typeof parsed.id === "string") {
+        this.inboundRoutes.set(parsed.id, parsed.recipientPubKey);
+      }
       this.dispatch(parsed.recipientPubKey, JSON.stringify(parsed));
     }
   }

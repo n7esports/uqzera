@@ -3,7 +3,7 @@
 import { Lock } from "lucide-react";
 
 export const metaMetadata = {
-  title: "Loading — UQZERA",
+  title: "Loading - UQZERA",
 };
 
 export default function Loading() {

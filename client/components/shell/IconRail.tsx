@@ -47,6 +47,9 @@ export default function IconRail({
   const setActiveChat = useChatStore((s) => s.setActiveChat);
   const guideActive = useChatStore((s) => s.guideActive);
   const setGuideActive = useChatStore((s) => s.setGuideActive);
+  const totalUnread = useChatStore((s) =>
+    s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
+  );
 
   const onChatsRoute = pathname === "/chats" || pathname?.startsWith("/chats/") || false;
   const onNotesRoute = pathname === "/notes" || pathname?.startsWith("/notes/") || false;
@@ -123,26 +126,26 @@ export default function IconRail({
   return (
     <aside
       aria-label="Primary navigation"
-      className={`z-20 flex w-16 shrink-0 flex-col items-center justify-between border-r border-[var(--rail-border)] bg-[var(--rail)] py-3.5 transition-colors duration-150 ${className || ""}`}
+      className={`z-20 flex w-16 shrink-0 flex-col items-center justify-between border-r border-[var(--rail-border)] bg-[var(--rail)] pb-3.5 transition-colors duration-150 ${className || ""}`}
     >
       <div className="flex w-full flex-col items-center gap-2">
-        <button
-          type="button"
-          data-testid="rail-logo"
-          onClick={handleChatsOrLogo}
-          className="mb-2 flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--rail-active-border)] bg-[var(--rail-active-bg)] transition-colors hover:bg-[var(--rail-active-bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60"
-          aria-label="UQZERA Home"
-        >
-          <UqzeraShieldLogo size={20} />
-        </button>
+        <div className="flex h-14 w-full items-center justify-center border-b border-[var(--rail-border)]">
+          <button
+            type="button"
+            data-testid="rail-logo"
+            onClick={handleChatsOrLogo}
+            className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--rail-active-border)] bg-[var(--rail-active-bg)] transition-colors hover:bg-[var(--rail-active-bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60"
+            aria-label="UQZERA Home"
+          >
+            <UqzeraShieldLogo size={20} />
+          </button>
+        </div>
 
-        <div className="mb-2 h-[1px] w-6 bg-[var(--rail-border)]" />
-
-        <nav className="flex w-full flex-col items-center gap-1.5 px-2">
+        <nav className="mt-1 flex w-full flex-col items-center gap-1.5 px-2">
           <button
             type="button"
             data-testid="rail-chats"
-            aria-label="Chats"
+            aria-label={totalUnread > 0 ? `Chats (${totalUnread} unread)` : "Chats"}
             aria-current={chatsActive ? "page" : undefined}
             onClick={handleChatsOrLogo}
             className={itemClass(chatsActive)}
@@ -151,6 +154,14 @@ export default function IconRail({
               <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
             )}
             <MessageCircle className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            {totalUnread > 0 && (
+              <span
+                data-testid="rail-unread-badge"
+                className="absolute -right-0.5 -top-0.5 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E] tabular-nums"
+              >
+                {totalUnread > 99 ? "99+" : totalUnread}
+              </span>
+            )}
           </button>
 
           <button

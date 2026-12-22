@@ -555,6 +555,7 @@ export interface StoredChat {
   theme?: string;
   listId?: string;
   blocked?: boolean;
+  requestStatus?: 'pending' | 'accepted';
 }
 
 export interface StoredMessage {

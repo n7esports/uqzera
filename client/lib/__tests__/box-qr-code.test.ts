@@ -43,9 +43,9 @@ describe("Emerald BoxQRCode", () => {
     expect(pathMatch).not.toBeNull();
     expect((pathMatch?.[1] ?? "").length).toBeGreaterThan(100);
 
-    // Emerald dark theme token values.
-    expect(html).toContain("--qr-fg:#10B981");
-    expect(html).toContain("--qr-bg:#0B1219");
+    // High-contrast white quiet zone with crisp dark obsidian modules.
+    expect(html).toContain("--qr-fg:#080C14");
+    expect(html).toContain("--qr-bg:#FFFFFF");
     expect(html).toContain("</svg>");
   });
 
@@ -73,7 +73,7 @@ describe("Emerald BoxQRCode", () => {
     expect(box?.getAttribute("data-qr-ec")).toBe("H");
     expect(box?.getAttribute("data-qr-theme")).toBe("light");
     expect(container.querySelector('[data-testid="qr-center-key"]')).not.toBeNull();
-    expect(box?.getAttribute("style")).toContain("--qr-fg: #059669");
+    expect(box?.getAttribute("style")).toContain("--qr-fg: #080C14");
     expect(box?.getAttribute("style")).toContain("--qr-bg: #FFFFFF");
 
     await act(async () => {

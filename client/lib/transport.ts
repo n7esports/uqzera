@@ -7,11 +7,14 @@ import { initCrypto } from "./crypto";
 import { WebSocketRelayClient } from "./relay/relayClient";
 import {
   type SignedEnvelope,
+  type SignedReceipt,
   verifySignedEnvelope,
+  verifySignedReceipt,
 } from "./protocol";
 
 export interface TransportCallbacks {
   onMessage: (_packet: SignedEnvelope) => void | Promise<void>;
+  onReceipt?: (_receipt: SignedReceipt) => void | Promise<void>;
   onConnectionChange: (_status: "connecting" | "connected" | "disconnected") => void;
   onError: (_error: Error) => void;
 }
@@ -177,6 +180,14 @@ export class TransportManager {
     );
   }
 
+  async sendReceipt(receipt: SignedReceipt): Promise<void> {
+    if (this.stopped) return;
+    if (!this.activeRelayUrl || this.relayStatus !== "connected") return;
+    if (this.client instanceof WebSocketRelayClient) {
+      await this.client.publishReceipt(receipt);
+    }
+  }
+
   getIgnoredReceiptCount(): number {
     return this.ignoredReceiptCount;
   }
@@ -191,8 +202,17 @@ export class TransportManager {
     }
 
     if (isReceiptFrame(value)) {
-      this.ignoredReceiptCount += 1;
-      console.info("Ignored relay receipt frame", this.ignoredReceiptCount);
+      if (!this.callbacks?.onReceipt) {
+        this.ignoredReceiptCount += 1;
+        console.info("Ignored relay receipt frame", this.ignoredReceiptCount);
+        return;
+      }
+      const receipt = parseSignedReceipt(value);
+      if (!receipt) return;
+      if (!(await verifySignedReceipt(receipt))) return;
+      if (this.stopped) return;
+      await this.callbacks.onReceipt(receipt);
+      await this.acknowledge(receipt.id);
       return;
     }
 
@@ -244,6 +264,28 @@ function isReceiptFrame(value: unknown): boolean {
     "type" in value &&
     value.type === "receipt"
   );
+}
+
+function parseSignedReceipt(value: unknown): SignedReceipt | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const r = value as Record<string, unknown>;
+  if (
+    r.type !== "receipt" ||
+    typeof r.id !== "string" ||
+    typeof r.messageId !== "string" ||
+    (r.status !== "delivered" && r.status !== "read") ||
+    typeof r.senderPubKey !== "string" ||
+    typeof r.senderEncryptionPubKey !== "string" ||
+    typeof r.recipientPubKey !== "string" ||
+    typeof r.timestamp !== "number" ||
+    !Number.isSafeInteger(r.timestamp) ||
+    typeof r.signature !== "string"
+  ) {
+    return null;
+  }
+  return value as SignedReceipt;
 }
 
 export const transportManager = new TransportManager();

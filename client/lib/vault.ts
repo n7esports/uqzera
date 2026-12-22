@@ -120,6 +120,15 @@ export class VaultCorruptionError extends Error {
   }
 }
 
+export class VaultKeyMismatchError extends VaultCorruptionError {
+  constructor(
+    message = "Your saved local identity was encrypted with an older or mismatched device key. Reset your local identity to generate a fresh Share ID on this device.",
+  ) {
+    super(message);
+    this.name = "VaultKeyMismatchError";
+  }
+}
+
 function isStoragePermissionError(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -615,13 +624,20 @@ export async function decryptIdentityWithVaultKey(
   record: VaultRecord,
   vaultKey: Uint8Array,
 ): Promise<IdentityKeys> {
-  const plaintext = await decryptVaultPayload(
-    record.encryptedIdentity,
-    record.nonce,
-    vaultKey,
-  );
+  let plaintext: Uint8Array;
+  try {
+    plaintext = await decryptVaultPayload(
+      record.encryptedIdentity,
+      record.nonce,
+      vaultKey,
+    );
+  } catch {
+    throw new VaultKeyMismatchError();
+  }
   try {
     return decodeIdentity(plaintext, await initCrypto());
+  } catch {
+    throw new VaultKeyMismatchError();
   } finally {
     plaintext.fill(0);
   }

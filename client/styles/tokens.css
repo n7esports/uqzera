@@ -32,11 +32,12 @@
   --accent-soft: #34D399;
   --on-accent: #04140E;
 
-  --bubble-out: rgba(15, 118, 110, 0.20);
+  --bubble-out: #0D2926;
   --bubble-out-border: rgba(16, 185, 129, 0.25);
   --bubble-out-text: #F3F4F6;
   --bubble-in: #121824;
   --bubble-in-border: rgba(255, 255, 255, 0.08);
+  --tick-read: #38BDF8;
 
   --composer-dock: #0A0D14;
   --composer-input: #121824;
@@ -146,6 +147,7 @@
   --bubble-out-text: #0F172A;
   --bubble-in: #FFFFFF;
   --bubble-in-border: #E2E8F0;
+  --tick-read: #0284C7;
 
   --composer-dock: #E9EDF2;
   --composer-input: #FFFFFF;

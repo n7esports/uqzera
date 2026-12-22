@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, Shield } from "lucide-react";
 import { useSettingsStore } from "../../store/useSettingsStore";
+import { useChatStore } from "../../store/useChatStore";
 import { applyTabDisguise } from "../../lib/tabDisguise";
 
 export const QUICK_HIDE_EVENT = "uqzera:quick-hide";
@@ -20,15 +21,37 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
   const quickHideShortcut = useSettingsStore((s) => s.quickHideShortcut);
   const tabDisguise = useSettingsStore((s) => s.tabDisguise);
   const reduceMotion = useSettingsStore((s) => s.reduceMotion);
+  const totalUnread = useChatStore((s) =>
+    s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
+  );
 
   const [curtainActive, setCurtainActive] = useState(false);
   const [panicActive, setPanicActive] = useState(false);
   const lastEscRef = useRef<number>(0);
 
-  // Sync Stealth Tab Disguise
+  // Sync Stealth Tab Disguise & Unread Document Title Counter
   useEffect(() => {
     applyTabDisguise(tabDisguise);
-  }, [tabDisguise]);
+    if (typeof document !== "undefined" && tabDisguise === "uqzera") {
+      document.title = totalUnread > 0 ? `(${totalUnread}) UQZERA` : "UQZERA";
+    }
+  }, [tabDisguise, totalUnread]);
+
+  // Flush read receipts immediately when returning to a visible, focused tab
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const handleReturnFocus = () => {
+      if (document.visibilityState === "visible") {
+        void useChatStore.getState().flushReadReceipts().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", handleReturnFocus);
+    window.addEventListener("focus", handleReturnFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", handleReturnFocus);
+      window.removeEventListener("focus", handleReturnFocus);
+    };
+  }, []);
 
   // Sync Reduce Motion attribute on <html>
   useEffect(() => {
