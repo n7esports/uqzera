@@ -9,8 +9,10 @@ import React, {
   useState,
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { getNavDirection } from "../../lib/motion";
+import { useSettingsStore } from "../../store/useSettingsStore";
 
-const MIN_DISPLAY_MS = 220;
+const MIN_DISPLAY_MS = 240;
 const SAFETY_TIMEOUT_MS = 2500;
 const FADE_OUT_MS = 180;
 
@@ -38,12 +40,14 @@ interface NavigationTransitionContextValue {
   navigateWithLoader: (_href: string) => void;
   startLoader: (_href: string) => void;
   isTransitioning: boolean;
+  navDirection: -1 | 0 | 1;
 }
 
 const NavigationTransitionContext = createContext<NavigationTransitionContextValue>({
   navigateWithLoader: () => {},
   startLoader: () => {},
   isTransitioning: false,
+  navDirection: 0,
 });
 
 export function useNavigationTransition() {
@@ -68,12 +72,14 @@ export function NavigationTransitionProvider({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const routeTransitionStyle = useSettingsStore((s) => s.routeTransitionStyle);
   const currentKey = `${pathname ?? ""}${searchParams?.toString() ? `?${searchParams.toString()}` : ""}`;
 
   const [visible, setVisible] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const [label, setLabel] = useState("Opening UQZERA");
   const [progress, setProgress] = useState(0);
+  const [navDirection, setNavDirection] = useState<-1 | 0 | 1>(0);
 
   const startedAtRef = useRef<number>(0);
   const targetKeyRef = useRef<string | null>(null);
@@ -105,6 +111,10 @@ export function NavigationTransitionProvider({
   const startLoader = useCallback(
     (href: string) => {
       if (href === currentKey) return;
+      setNavDirection(getNavDirection(currentKey, href));
+      if (routeTransitionStyle !== "shield-slide") {
+        return;
+      }
       clearTimers();
       startedAtRef.current = Date.now();
       targetKeyRef.current = href;
@@ -117,7 +127,7 @@ export function NavigationTransitionProvider({
         dismissOverlay();
       }, SAFETY_TIMEOUT_MS);
     },
-    [clearTimers, currentKey, dismissOverlay],
+    [clearTimers, currentKey, dismissOverlay, routeTransitionStyle],
   );
 
   const triggerNavigate = useCallback(
@@ -182,6 +192,7 @@ export function NavigationTransitionProvider({
         navigateWithLoader: triggerNavigate,
         startLoader,
         isTransitioning: visible,
+        navDirection,
       }}
     >
       {children}
@@ -190,12 +201,12 @@ export function NavigationTransitionProvider({
           role="status"
           aria-live="polite"
           data-testid="fullpage-route-loader"
-          className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--canvas)] transition-opacity duration-[180ms] ${
+          className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--bg-canvas)] transition-opacity duration-[180ms] ${
             fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"
           }`}
         >
           <div className="flex flex-col items-center gap-5 px-6">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-panel)]">
               <svg
                 width="30"
                 height="30"
@@ -205,28 +216,26 @@ export function NavigationTransitionProvider({
               >
                 <path
                   d="M12 3L19.5 6V12C19.5 16.6 16.3 20.1 12 21.5C7.7 20.1 4.5 16.6 4.5 12V6L12 3Z"
-                  stroke="#10B981"
-                  strokeWidth="1.8"
+                  stroke="var(--accent)"
+                  strokeWidth="1.75"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeDasharray="64"
-                  strokeDashoffset="0"
                 />
+                <circle cx="12" cy="10.8" r="1.8" stroke="var(--accent)" strokeWidth="1.6" />
                 <path
-                  d="M9.2 12.2L11.2 14.2L15.2 9.8"
-                  stroke="#10B981"
-                  strokeWidth="1.8"
+                  d="M12 12.6V15.5"
+                  stroke="var(--accent)"
+                  strokeWidth="1.6"
                   strokeLinecap="round"
-                  strokeLinejoin="round"
                 />
               </svg>
             </div>
             <p className="text-sm font-medium tracking-tight text-[var(--text-primary)]">
               {label}
             </p>
-            <div className="h-[2px] w-44 overflow-hidden rounded-full bg-[var(--border)]">
+            <div className="h-[2px] w-[140px] overflow-hidden rounded-full bg-[var(--border-hairline)]">
               <div
-                className="h-full bg-[#10B981] transition-[width] duration-150 ease-out"
+                className="h-full bg-[var(--accent)] transition-[width] duration-150 ease-out"
                 style={{ width: `${progress}%` }}
               />
             </div>

@@ -208,3 +208,91 @@ describe("Stage 0: Live pending requests reactive store + cross-tab storage sync
     expect(useChatStore.getState().pendingRequests).toHaveLength(0);
   });
 });
+
+describe("Stage 2 & 4: Directional nav, route loader labels, and settings clamping", () => {
+  it("computes directional slide polarity across all 5 primary routes", async () => {
+    const { getNavDirection } = await import("../motion");
+    expect(getNavDirection("/chats", "/contacts")).toBe(1);
+    expect(getNavDirection("/chats", "/chats?view=add-person")).toBe(1);
+    expect(getNavDirection("/chats", "/notes")).toBe(1);
+    expect(getNavDirection("/notes", "/chats?view=guide")).toBe(1);
+    expect(getNavDirection("/guide", "/settings")).toBe(1);
+    expect(getNavDirection("/settings", "/chats")).toBe(-1);
+    expect(getNavDirection("/notes", "/contacts")).toBe(-1);
+    expect(getNavDirection("/chats", "/chats")).toBe(0);
+  });
+
+  it("maps routes to clean transition loader labels", async () => {
+    const { getRouteLoadingLabel } = await import("../../components/shell/NavigationTransitionProvider");
+    expect(getRouteLoadingLabel("/chats")).toBe("Opening Chats");
+    expect(getRouteLoadingLabel("/chats?view=add-person")).toBe("Opening Contacts");
+    expect(getRouteLoadingLabel("/notes")).toBe("Opening Notes");
+    expect(getRouteLoadingLabel("/chats?view=guide")).toBe("Opening Guide");
+    expect(getRouteLoadingLabel("/settings")).toBe("Opening Settings");
+  });
+
+  it("persists accentPreset, routeTransitionStyle, and clamps wallpaperOpacity to 2%-12%", async () => {
+    const { useSettingsStore } = await import("../../store/useSettingsStore");
+    useSettingsStore.getState().setAccentPreset("cyan");
+    useSettingsStore.getState().setRouteTransitionStyle("directional-slide");
+    useSettingsStore.getState().setWallpaperOpacity(0.5);
+    expect(useSettingsStore.getState().accentPreset).toBe("cyan");
+    expect(useSettingsStore.getState().routeTransitionStyle).toBe("directional-slide");
+    expect(useSettingsStore.getState().wallpaperOpacity).toBe(0.12);
+    useSettingsStore.getState().setWallpaperOpacity(0.001);
+    expect(useSettingsStore.getState().wallpaperOpacity).toBe(0.02);
+    useSettingsStore.getState().setAccentPreset("emerald");
+    useSettingsStore.getState().setRouteTransitionStyle("shield-slide");
+    useSettingsStore.getState().setWallpaperOpacity(0.06);
+  });
+
+  it("PressHoldButton cancels cleanly on early release and fires only after full hold duration", async () => {
+    vi.useFakeTimers();
+    const React = (await import("react")).default;
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { PressHoldButton } = await import("../../components/motion/MotionPrimitives");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const onConfirm = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        React.createElement(PressHoldButton, {
+          label: "Hold 1.2s",
+          durationMs: 1200,
+          onConfirm,
+          testId: "test-hold-btn",
+        }),
+      );
+    });
+
+    const btn = host.querySelector('[data-testid="test-hold-btn"]') as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+
+    // Early release cancels safely
+    await act(async () => {
+      btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      vi.advanceTimersByTime(600);
+      btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Full 1200ms hold confirms
+    await act(async () => {
+      btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      vi.advanceTimersByTime(1250);
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.useRealTimers();
+  });
+});

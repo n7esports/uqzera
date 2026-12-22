@@ -278,15 +278,46 @@ samp {
 /* Pause repeating background animations when the tab is hidden */
 [data-tab-hidden="true"] .uqz-typing-dot,
 [data-tab-hidden="true"] .uqz-qr-scanline,
+[data-tab-hidden="true"] .uqz-skeleton-bar::after,
 [data-tab-hidden="true"] .animate-pulse,
 [data-tab-hidden="true"] .animate-spin {
   animation-play-state: paused !important;
 }
 
+.uqz-cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+@keyframes uqz-shimmer-slide {
+  0% { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(100%, 0, 0); }
+}
+
+.uqz-skeleton-bar {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg-elevated);
+}
+
+.uqz-skeleton-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 50%,
+    transparent 100%
+  );
+  animation: uqz-shimmer-slide 1.5s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .uqz-qr-scanline,
   .uqz-toast-drain,
-  .uqz-tick-pop {
+  .uqz-tick-pop,
+  .uqz-skeleton-bar::after {
     animation: none !important;
   }
   .uqz-grid-collapse {

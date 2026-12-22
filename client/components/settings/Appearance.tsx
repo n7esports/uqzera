@@ -15,12 +15,16 @@ import {
 } from "lucide-react";
 import {
   useSettingsStore,
+  type AccentPreset,
   type CanvasTextureMode,
   type MessageDensityMode,
+  type RouteTransitionStyle,
   type TextSizeMode,
+  type TimestampFormat,
 } from "../../store/useSettingsStore";
 import { useTheme } from "../providers/ThemeProvider";
 import { CHAT_DOODLE_THEMES, getChatCanvasStyle } from "../../lib/chatWallpapers";
+import { StatusTickSvg } from "../motion/MotionPrimitives";
 
 function ToggleSwitch({
   checked,
@@ -409,6 +413,172 @@ export default function Appearance() {
           />
         </div>
       </section>
+
+      <AppearancePrecisionControls />
     </div>
+  );
+}
+
+function AppearancePrecisionControls() {
+  const accentPreset = useSettingsStore((s) => s.accentPreset);
+  const setAccentPreset = useSettingsStore((s) => s.setAccentPreset);
+  const routeTransitionStyle = useSettingsStore((s) => s.routeTransitionStyle);
+  const setRouteTransitionStyle = useSettingsStore((s) => s.setRouteTransitionStyle);
+  const wallpaperOpacity = useSettingsStore((s) => s.wallpaperOpacity);
+  const setWallpaperOpacity = useSettingsStore((s) => s.setWallpaperOpacity);
+  const timestampFormat = useSettingsStore((s) => s.timestampFormat);
+  const setTimestampFormat = useSettingsStore((s) => s.setTimestampFormat);
+
+  const sampleTime = timestampFormat === "24h" ? "15:07" : "3:07 PM";
+
+  return (
+    <section
+      data-testid="appearance-precision-controls"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-5"
+    >
+      <div>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+          Live Thread Preview & Accents
+        </h3>
+        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+          Tune accent color, wallpaper opacity, route transitions, and timestamp format.
+        </p>
+      </div>
+
+      {/* Live Mini-Thread Preview */}
+      <div
+        data-testid="appearance-live-preview"
+        className="rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] p-3.5 space-y-2 transition-colors duration-200"
+      >
+        <div className="flex justify-start">
+          <div className="max-w-[78%] rounded-2xl rounded-tl-sm border border-[var(--bubble-in-border)] bg-[var(--bubble-in)] px-3 py-1.5 text-xs text-[var(--text-primary)]">
+            <p>Keys verified on both devices.</p>
+            <span className="mt-0.5 block text-right text-[10px] tabular-nums text-[var(--text-secondary)]">
+              {sampleTime}
+            </span>
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <div className="max-w-[78%] rounded-2xl rounded-tr-sm border border-[var(--bubble-out-border)] bg-[var(--bubble-out)] px-3 py-1.5 text-xs text-[var(--bubble-out-text)]">
+            <p>Blind relay active with zero storage.</p>
+            <span className="mt-0.5 inline-flex w-full items-center justify-end gap-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
+              <span>{sampleTime}</span>
+              <StatusTickSvg status="read" />
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Accent Preset */}
+      <div className="space-y-2">
+        <p className="text-xs font-medium text-[var(--text-primary)]">Accent Preset</p>
+        <div className="grid grid-cols-3 gap-2">
+          {(
+            [
+              ["emerald", "Emerald", "#10B981"],
+              ["teal", "Teal", "#0F766E"],
+              ["cyan", "Cyan Slate", "#0EA5E9"],
+            ] as [AccentPreset, string, string][]
+          ).map(([id, label, swatch]) => (
+            <button
+              key={id}
+              type="button"
+              data-testid={`accent-preset-${id}`}
+              aria-pressed={accentPreset === id}
+              onClick={() => setAccentPreset(id)}
+              className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                accentPreset === id
+                  ? "border-[var(--accent-border)] bg-[var(--selected)] text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="h-2.5 w-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: swatch }}
+              />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Route Transition Style */}
+      <div className="space-y-2 border-t border-[var(--border)] pt-4">
+        <p className="text-xs font-medium text-[var(--text-primary)]">Route Transition Style</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {(
+            [
+              ["shield-slide", "Shield Loader + Slide"],
+              ["directional-slide", "Directional Slide"],
+              ["instant", "Instant"],
+            ] as [RouteTransitionStyle, string][]
+          ).map(([styleId, label]) => (
+            <button
+              key={styleId}
+              type="button"
+              data-testid={`transition-style-${styleId}`}
+              aria-pressed={routeTransitionStyle === styleId}
+              onClick={() => setRouteTransitionStyle(styleId)}
+              className={`rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                routeTransitionStyle === styleId
+                  ? "border-[var(--accent-border)] bg-[var(--selected)] text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Wallpaper Opacity & Timestamp Format */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-[var(--border)] pt-4">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-[var(--text-primary)]">Wallpaper Opacity</span>
+            <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+              {Math.round(wallpaperOpacity * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0.02}
+            max={0.12}
+            step={0.01}
+            value={wallpaperOpacity}
+            onChange={(e) => setWallpaperOpacity(Number(e.target.value))}
+            aria-label="Wallpaper opacity"
+            className="w-full accent-[var(--accent)]"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-[var(--text-primary)]">Timestamp Style</p>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["12h", "12-hour"],
+                ["24h", "24-hour"],
+              ] as [TimestampFormat, string][]
+            ).map(([fmt, label]) => (
+              <button
+                key={fmt}
+                type="button"
+                aria-pressed={timestampFormat === fmt}
+                onClick={() => setTimestampFormat(fmt)}
+                className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  timestampFormat === fmt
+                    ? "border-[var(--accent-border)] bg-[var(--selected)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

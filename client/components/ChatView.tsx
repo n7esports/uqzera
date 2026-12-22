@@ -850,7 +850,7 @@ export function ChatView({
                     }
                     aria-label="Secure message input"
                     rows={1}
-                    className={`flex-1 bg-transparent border-none outline-none text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] text-sm py-2 resize-none max-h-32 ${
+                    className={`flex-1 bg-transparent border-none outline-none text-[var(--composer-text)] placeholder:text-[var(--composer-placeholder)] text-sm py-2 resize-none max-h-32 ${
                       monospaceKeys ? "font-mono" : ""
                     }`}
                   />

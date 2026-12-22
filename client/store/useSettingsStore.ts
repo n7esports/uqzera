@@ -27,6 +27,7 @@ export type AutoReconnectPolicy = "aggressive" | "balanced" | "manual";
 export type BackupReminderCadence = "weekly" | "monthly" | "off";
 export type NotificationToneSetting = "muted" | "soft-tick" | "clean-ping" | "double-tap";
 export type NotificationPrivacySetting = "preview" | "sender" | "hidden";
+export type RouteTransitionStyle = "shield-slide" | "directional-slide" | "instant";
 
 export const DEFAULT_TTL_SECONDS: Record<DefaultTtlPreset, number> = {
   off: 0,
@@ -92,6 +93,8 @@ export interface SettingsState {
   setTextSize: (_size: TextSizeMode) => void;
   timestampFormat: TimestampFormat;
   setTimestampFormat: (_format: TimestampFormat) => void;
+  routeTransitionStyle: RouteTransitionStyle;
+  setRouteTransitionStyle: (_style: RouteTransitionStyle) => void;
 
   // Privacy & Lock (Phase 2 + Stage 4)
   privacyCurtain: boolean;
@@ -242,6 +245,8 @@ export const useSettingsStore = create<SettingsState>()(
       setTextSize: (textSize) => set({ textSize }),
       timestampFormat: "12h",
       setTimestampFormat: (timestampFormat) => set({ timestampFormat }),
+      routeTransitionStyle: "shield-slide",
+      setRouteTransitionStyle: (routeTransitionStyle) => set({ routeTransitionStyle }),
 
       // Privacy & Lock
       privacyCurtain: false,
