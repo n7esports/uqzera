@@ -843,10 +843,8 @@ export function ChatView({
                     }}
                     placeholder={
                       sandbox
-                        ? "Message UQZERA Sandbox..."
-                        : enterToSend
-                          ? "Secure message..."
-                          : "Secure message (Ctrl/Cmd + Enter to send)..."
+                        ? "Message UQZERA Sandbox"
+                        : "Enter message"
                     }
                     aria-label="Secure message input"
                     rows={1}

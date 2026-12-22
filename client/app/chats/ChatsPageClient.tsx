@@ -4,6 +4,8 @@ import { memo, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import AppShell from "../../components/shell/AppShell";
+import MobileBottomBar from "../../components/shell/MobileBottomBar";
+import { navigateWithLoader } from "../../components/shell/NavigationTransitionProvider";
 import { ChatView } from "../../components/ChatView";
 import { startChatServices, useChatStore } from "../../store/useChatStore";
 import EmptyState from "../../components/EmptyState";
@@ -130,7 +132,7 @@ export default function ChatsPageClient() {
   const [verifyKeyContact, setVerifyKeyContact] = useState<{ pubKey: string; alias: string } | null>(null);
 
   const openAddPerson = useCallback(
-    (mode: AddPersonMode = "empty", verifyContact?: { pubKey: string; alias: string } | null) => {
+    (mode: AddPersonMode = "add", verifyContact?: { pubKey: string; alias: string } | null) => {
       setGuideActive(false);
       setVerifyKeyContact(verifyContact ?? null);
       setAddPersonMode(mode);
@@ -141,16 +143,16 @@ export default function ChatsPageClient() {
   );
 
   const openEmptyAddPerson = useCallback(() => {
-    openAddPerson("empty");
+    openAddPerson("add");
   }, [openAddPerson]);
 
   const openIdentity = useCallback(() => {
-    router.push("/settings?section=account");
-  }, [router]);
+    navigateWithLoader("/settings?section=account");
+  }, []);
 
   const openSettings = useCallback(() => {
-    router.push("/settings");
-  }, [router]);
+    navigateWithLoader("/settings");
+  }, []);
 
   const openGuide = useCallback(() => {
     setWorkspaceMode("chat");
@@ -320,9 +322,24 @@ export default function ChatsPageClient() {
       <main
         className={`${
           mobileView === "chat" ? "flex" : "hidden"
-        } min-h-0 min-w-0 flex-1 md:flex`}
+        } min-h-0 min-w-0 flex-1 flex-col md:flex md:flex-row`}
       >
-        {renderMainWorkspace()}
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {renderMainWorkspace()}
+        </div>
+        {(workspaceMode === "add-person" || guideActive) && (
+          <MobileBottomBar
+            onChatsClick={() => {
+              setActiveChat(null);
+              openChatsList();
+            }}
+            onAddContact={openEmptyAddPerson}
+            onOpenGuide={openGuide}
+            onOpenSettings={openSettings}
+            addPersonActive={workspaceMode === "add-person"}
+            guideActive={guideActive}
+          />
+        )}
       </main>
     </div>
   );

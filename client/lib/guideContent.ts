@@ -52,14 +52,14 @@ export const guideSections: GuideSection[] = [
       {
         icon: QrShareIcon,
         title: "Exchange keys & add contacts",
-        body: "Show your own QR / public key, or scan a contact's code to add them. UQZERA has no username directory — the key is the identity.",
+        body: "Show your own QR / public key, or scan a contact's code to add them. UQZERA has no username directory: the key is the identity.",
         action: { label: "Open key exchange", intent: "key-exchange" },
       },
       {
         icon: DocumentIcon,
         title: "Private Notes",
         body: "A personal, encrypted space for drafts and links. Stored only on this device and never sent through the relay.",
-        action: { label: "Open Notes", href: "/chats/notes" },
+        action: { label: "Open Notes", href: "/notes" },
       },
     ],
   },
@@ -70,8 +70,14 @@ export const guideSections: GuideSection[] = [
       {
         icon: DisappearingTimerIcon,
         title: "Self-destructing messages",
-        body: "Attach a timer when you send (1 minute to 1 hour, or Off). The message deletes itself from both sides once the countdown ends.",
-        action: { label: "Compose with a timer", href: "/chats?compose=1&timer=60000" },
+        body: "Attach a timer from the composer TTL selector (5m, 1h, 24h, or Off) or type /ttl 1h. Messages expire cleanly on schedule.",
+        action: { label: "Open Chats", href: "/chats" },
+      },
+      {
+        icon: EncryptedBackupIcon,
+        title: "Encrypted backup",
+        body: "Export a passphrase-encrypted .uqz.enc archive of your local chats and notes anytime from Settings -> Storage & Backup.",
+        action: { label: "Open Storage & Backup", href: "/settings?section=storage" },
       },
       {
         icon: ShieldIcon,
@@ -86,8 +92,8 @@ export const guideSections: GuideSection[] = [
     items: [
       {
         icon: AttachmentIcon,
-        title: "Attachments & reactions",
-        body: "Tap the paperclip to send photos, files, audio or a location. Long-press a message (or use the arrow) to reply, react, star, pin, forward or delete it.",
+        title: "Reactions, Markdown & slash commands",
+        body: "Use *bold*, _italic_, ~strike~, `code`, or slash commands (/ttl, /poll, /verify, /export). Long-press a message (or tap the top-right chevron) to reply, react, star, pin, or delete.",
       },
       {
         icon: WifiOffIcon,
@@ -98,19 +104,13 @@ export const guideSections: GuideSection[] = [
   },
   {
     heading: "On the roadmap",
-    caption: "Built but not switched on yet",
+    caption: "Planned future capabilities",
     items: [
       {
         icon: ChannelsIcon,
         title: "Channels",
         body: "Broadcast to many people at once, public or invite-only, still end-to-end encrypted.",
         action: { label: "Coming soon", href: "/chats/channels", comingSoon: true },
-      },
-      {
-        icon: EncryptedBackupIcon,
-        title: "Encrypted backup",
-        body: "Export an encrypted copy of your vault. Only your device key can open it.",
-        action: { label: "Coming soon", comingSoon: true },
       },
       {
         icon: TorModeIcon,

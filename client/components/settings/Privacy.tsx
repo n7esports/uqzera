@@ -364,6 +364,7 @@ function AppLockCard() {
 
   const [pin, setPin] = useState("");
   const [duressPin, setDuressPin] = useState("");
+  const [hasSavedPin, setHasSavedPin] = useState<boolean>(() => Boolean(loadAppLockRecord()));
   const [status, setStatus] = useState<string | null>(() =>
     loadAppLockRecord() ? "App Lock PIN configured locally." : null,
   );
@@ -375,13 +376,14 @@ function AppLockCard() {
     try {
       const record = await createAppLockRecord(pin.trim(), duressPin.trim() || undefined);
       saveAppLockRecord(record);
+      setHasSavedPin(true);
       setAppLockEnabled(true);
       setPin("");
       setDuressPin("");
       setStatus(
         record.duressHash
-          ? "Primary PIN and Duress PIN saved locally (PBKDF2-SHA256)."
-          : "Primary PIN saved locally (PBKDF2-SHA256).",
+          ? "Primary PIN and Duress PIN saved locally (Argon2id / PBKDF2)."
+          : "Primary PIN saved locally.",
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save PIN.");
@@ -390,10 +392,13 @@ function AppLockCard() {
 
   const handleClearPin = () => {
     saveAppLockRecord(null);
+    setHasSavedPin(false);
     setAppLockEnabled(false);
     setStatus("App Lock removed.");
     setError(null);
   };
+
+  const lockActive = hasSavedPin && appLockEnabled;
 
   return (
     <section
@@ -413,7 +418,7 @@ function AppLockCard() {
           </div>
         </div>
         <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-          {appLockEnabled ? "Enabled" : "Off"}
+          {lockActive ? "Enabled" : "Off"}
         </span>
       </div>
 

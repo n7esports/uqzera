@@ -148,9 +148,15 @@ export function NavigationTransitionProvider({
     };
   }, [triggerNavigate]);
 
+  const prevKeyRef = useRef(currentKey);
   // Complete transition smoothly once route matches or updates
   useEffect(() => {
+    const keyChanged = prevKeyRef.current !== currentKey;
+    prevKeyRef.current = currentKey;
     if (!visible) return;
+    if (!keyChanged && targetKeyRef.current && targetKeyRef.current !== currentKey) {
+      return;
+    }
     const elapsed = Date.now() - startedAtRef.current;
     const remaining = Math.max(0, MIN_DISPLAY_MS - elapsed);
     const timer = setTimeout(() => {

@@ -332,9 +332,9 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
             <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
               {[
                 { label: "Chats", href: "/chats" },
-                { label: "Contacts & QR", href: "/contacts" },
+                { label: "Contacts & QR", href: "/chats?view=add-person" },
                 { label: "Notes to Self", href: "/notes" },
-                { label: "Guide", href: "/guide" },
+                { label: "Guide", href: "/chats?view=guide" },
                 { label: "Settings", href: "/settings" },
               ]
                 .filter((item) =>

@@ -42,7 +42,7 @@
       "name": "Scan QR",
       "short_name": "Scan QR",
       "description": "Add a contact by scanning their UQZERA QR code",
-      "url": "/contacts"
+      "url": "/chats?view=add-person"
     },
     {
       "name": "Private Notes",

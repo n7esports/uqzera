@@ -246,8 +246,8 @@ export async function dispatchNotification(
 
   const notifOptions: NotificationOptions = {
     body,
-    icon: "/icon-192.png",
-    badge: "/icon-192.png",
+    icon: "/android-chrome-192x192.png",
+    badge: "/android-chrome-192x192.png",
     tag: options.chatId ? `uqzera-chat-${options.chatId}` : "uqzera-message",
     data: { url: targetUrl },
   };
