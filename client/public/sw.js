@@ -6,7 +6,7 @@
 //  - Navigations and the manifest are network-first with a clean offline fallback.
 //  - Other assets use stale-while-revalidate. Nothing stores message content.
 
-const SHELL_CACHE = 'UQZERA-shell-v2';
+const SHELL_CACHE = 'UQZERA-shell-v3';
 const SHELL_ASSETS = ['/', '/manifest.json', '/favicon.svg'];
 // F-42: strict TTL for the offline navigation fallback (1 hour).
 const SHELL_TTL_MS = 60 * 60 * 1000;
@@ -24,8 +24,8 @@ function isStaticAssetPath(pathname) {
     pathname.startsWith('/icons/') ||
     pathname === '/favicon.svg' ||
     pathname === '/favicon.ico' ||
-    pathname === '/icon-192.png' ||
-    pathname === '/icon-512.png' ||
+    pathname === '/android-chrome-192x192.png' ||
+    pathname === '/android-chrome-512x512.png' ||
     /\.(?:css|js|mjs|woff2?|png|jpg|jpeg|webp|svg|ico)$/i.test(pathname)
   );
 }
@@ -156,7 +156,12 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       const network = fetch(request)
         .then((response) => {
-          if (response && response.ok) {
+          if (
+            response &&
+            response.ok &&
+            response.type !== 'opaque' &&
+            response.type !== 'opaqueredirect'
+          ) {
             const copy = response.clone();
             void caches
               .open(SHELL_CACHE)
@@ -181,8 +186,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification('UQZERA', {
       body: 'New encrypted message received',
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
+      icon: '/android-chrome-192x192.png',
+      badge: '/android-chrome-192x192.png',
       data: { url: '/' },
     })
   );
