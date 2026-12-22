@@ -43,10 +43,21 @@ describe("Emerald BoxQRCode", () => {
     expect(pathMatch).not.toBeNull();
     expect((pathMatch?.[1] ?? "").length).toBeGreaterThan(100);
 
-    // High-contrast white quiet zone with crisp dark obsidian modules.
-    expect(html).toContain("--qr-fg:#080C14");
-    expect(html).toContain("--qr-bg:#FFFFFF");
+    // Obsidian dark theme token values with crisp mint-white modules.
+    expect(html).toContain("--qr-fg:#E6FFF6");
+    expect(html).toContain("--qr-bg:#080C14");
     expect(html).toContain("</svg>");
+
+    // High-contrast mode switches inner mat to dark-on-white.
+    const hcHtml = renderToStaticMarkup(
+      React.createElement(BoxQRCode, {
+        payload: "uqzera://share/v1/demo-identity-key-payload",
+        size: 240,
+        highContrast: true,
+      }),
+    );
+    expect(hcHtml).toContain("--qr-fg:#080C14");
+    expect(hcHtml).toContain("--qr-bg:#FFFFFF");
   });
 
   it("adapts palette tokens for light theme in DOM", async () => {

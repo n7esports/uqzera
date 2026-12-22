@@ -14,6 +14,7 @@ import {
 import { isSandboxChat, useChatStore } from "../store/useChatStore";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { getChatCanvasStyle } from "../lib/chatWallpapers";
+import { encodePollMessage, parseSlashCommand } from "../lib/slashCommands";
 import { type ChatMessage } from "../types/index";
 import MessageBubble from "./MessageBubble";
 import { ChatHeader } from "./ChatHeader";
@@ -126,6 +127,7 @@ export function ChatView({
   const toggleMessagePin = useChatStore((state) => state.toggleMessagePin);
   const deleteMessages = useChatStore((state) => state.deleteMessages);
   const updateChat = useChatStore((state) => state.updateChat);
+  const setDraftText = useChatStore((state) => state.setDraftText);
   const setActiveChat = useChatStore((state) => state.setActiveChat);
   const showToast = useChatStore((state) => state.showToast);
 
@@ -152,6 +154,7 @@ export function ChatView({
   const messageDensity = useSettingsStore((state) => state.messageDensity);
   const textSize = useSettingsStore((state) => state.textSize);
   const enterToSend = useSettingsStore((state) => state.enterToSend);
+  const spellcheckEnabled = useSettingsStore((state) => state.spellcheckEnabled);
   const safetyNumberAlerts = useSettingsStore((state) => state.safetyNumberAlerts);
   const sandbox = isSandboxChat(chat);
 
@@ -291,6 +294,10 @@ export function ChatView({
     setSelectMode(false);
     setSelectedIds([]);
     setIsScrolledUp(false);
+    const savedDraft = chatId
+      ? useChatStore.getState().chats.find((c) => c.id === chatId)?.draftText ?? ""
+      : "";
+    setContent(savedDraft);
   }, [chatId]);
 
   useEffect(() => {
@@ -325,7 +332,56 @@ export function ChatView({
   const handleSend = async () => {
     const trimmed = content.trim();
     if (!trimmed || !chatId || chat?.blocked) return;
+
+    const slash = parseSlashCommand(trimmed);
+    if (slash) {
+      if (slash.kind === "error") {
+        showToast({ id: crypto.randomUUID(), message: slash.message, type: "info" });
+        return;
+      }
+      setContent("");
+      void setDraftText(chatId, "");
+      if (slash.kind === "ttl") {
+        setEphemeralTtl(slash.seconds);
+        void updateChat(chatId, {
+          disappearingMs: slash.seconds > 0 ? slash.seconds * 1000 : undefined,
+        });
+        showToast({
+          id: crypto.randomUUID(),
+          message:
+            slash.seconds > 0
+              ? `Disappearing timer set to ${slash.seconds}s`
+              : "Disappearing timer turned off",
+          type: "info",
+        });
+        return;
+      }
+      if (slash.kind === "verify") {
+        if (onOpenVerifyKey) {
+          onOpenVerifyKey();
+        } else {
+          setContactInfoOpen(true);
+        }
+        return;
+      }
+      if (slash.kind === "export") {
+        handleExportChat();
+        return;
+      }
+      if (slash.kind === "poll") {
+        try {
+          await sendMessage(chatId, {
+            content: encodePollMessage(slash.question, slash.options),
+          });
+        } catch (error) {
+          console.error("Poll send failed", error);
+        }
+        return;
+      }
+    }
+
     setContent("");
+    void setDraftText(chatId, "");
     try {
       await sendMessage(chatId, { content: trimmed });
     } catch (error) {
@@ -497,6 +553,32 @@ export function ChatView({
                 className="rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--hover)] transition-colors"
               >
                 Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Explicit Security Key Changed Verification Gate */}
+        {chat.keyChangeWarning && (
+          <div
+            role="alert"
+            data-testid="security-key-changed-card"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--danger-bg)] px-4 py-2.5 text-xs text-[var(--text-primary)]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--danger)]" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">
+                Security Key Changed for {chat.alias}. Incoming messages from the new key are paused until you confirm.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="confirm-key-change-btn"
+                onClick={() => void useChatStore.getState().confirmPeerKeyChange(chat.id)}
+                className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-colors"
+              >
+                Confirm New Key
               </button>
             </div>
           </div>
@@ -740,7 +822,14 @@ export function ChatView({
                 <div className="flex items-end gap-2 bg-[var(--composer-input)] border border-[var(--border-strong)] rounded-2xl px-3 py-1.5 focus-within:border-[var(--accent)] transition-colors">
                   <textarea
                     value={content}
-                    onChange={(e) => setContent(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setContent(next);
+                      if (chatId) {
+                        void setDraftText(chatId, next);
+                      }
+                    }}
+                    spellCheck={spellcheckEnabled}
                     onKeyDown={(e) => {
                       if (enterToSend) {
                         if (e.key === "Enter" && !e.shiftKey) {

@@ -30,5 +30,34 @@
       "sizes": "any",
       "type": "image/svg+xml"
     }
-  ]
+  ],
+  "shortcuts": [
+    {
+      "name": "New Chat",
+      "short_name": "Chats",
+      "description": "Open your encrypted conversations",
+      "url": "/chats"
+    },
+    {
+      "name": "Scan QR",
+      "short_name": "Scan QR",
+      "description": "Add a contact by scanning their UQZERA QR code",
+      "url": "/contacts"
+    },
+    {
+      "name": "Private Notes",
+      "short_name": "Notes",
+      "description": "Open local encrypted Notes to Self",
+      "url": "/notes"
+    }
+  ],
+  "share_target": {
+    "action": "/notes",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
 }

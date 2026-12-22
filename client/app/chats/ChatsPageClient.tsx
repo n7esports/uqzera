@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import AppShell from "../../components/shell/AppShell";
 import { ChatView } from "../../components/ChatView";
-import { startChatServices, stopChatServices, useChatStore } from "../../store/useChatStore";
+import { startChatServices, useChatStore } from "../../store/useChatStore";
 import EmptyState from "../../components/EmptyState";
 import type { AddPersonMode } from "../../components/contacts/AddPersonWorkspace";
 import type { SettingsSection } from "../../components/SettingsView";
@@ -209,9 +209,6 @@ export default function ChatsPageClient() {
 
   useEffect(() => {
     void startChatServices();
-    return () => {
-      stopChatServices();
-    };
   }, []);
 
   useEffect(() => {

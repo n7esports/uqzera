@@ -556,6 +556,12 @@ export interface StoredChat {
   listId?: string;
   blocked?: boolean;
   requestStatus?: 'pending' | 'accepted';
+  keyChangeWarning?: {
+    newSigningPubKey: string;
+    newEncryptionPubKey: string;
+    detectedAt: number;
+  };
+  draftText?: string;
 }
 
 export interface StoredMessage {

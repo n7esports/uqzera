@@ -1,10 +1,11 @@
 "use client";
 
 import React, { Suspense, useEffect } from "react";
+import { MotionConfig } from "framer-motion";
 import { ThemeProvider } from "../components/providers/ThemeProvider";
 import { DeviceSetupGate } from "../components/onboarding/DeviceSetupGate";
 import { WorkspaceEffectsProvider } from "../components/providers/WorkspaceEffectsProvider";
-import { RouteProgressBar } from "../components/shell/RouteProgressBar";
+import { NavigationTransitionProvider } from "../components/shell/NavigationTransitionProvider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -40,14 +41,17 @@ export function Providers({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <ThemeProvider>
-      <Suspense fallback={null}>
-        <RouteProgressBar />
-      </Suspense>
-      <DeviceSetupGate>
-        <WorkspaceEffectsProvider>{children}</WorkspaceEffectsProvider>
-      </DeviceSetupGate>
-    </ThemeProvider>
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider>
+        <Suspense fallback={null}>
+          <NavigationTransitionProvider>
+            <DeviceSetupGate>
+              <WorkspaceEffectsProvider>{children}</WorkspaceEffectsProvider>
+            </DeviceSetupGate>
+          </NavigationTransitionProvider>
+        </Suspense>
+      </ThemeProvider>
+    </MotionConfig>
   );
 }
 

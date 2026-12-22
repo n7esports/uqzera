@@ -1,11 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { Eye, Shield } from "lucide-react";
+import { Eye, Search, Shield, X } from "lucide-react";
 import { useSettingsStore } from "../../store/useSettingsStore";
-import { useChatStore } from "../../store/useChatStore";
+import {
+  PENDING_REQUESTS_STORAGE_KEY,
+  startChatServices,
+  SYNC_BROADCAST_CHANNEL,
+  useChatStore,
+} from "../../store/useChatStore";
+import { useVaultStore } from "../../store/useVaultStore";
 import { applyTabDisguise } from "../../lib/tabDisguise";
+import { attachAudioUnlockListeners } from "../../lib/notifications";
+import { useNavigationTransition } from "../shell/NavigationTransitionProvider";
 
 export const QUICK_HIDE_EVENT = "uqzera:quick-hide";
 
@@ -16,18 +23,58 @@ export function triggerQuickHide(): void {
 }
 
 export function WorkspaceEffectsProvider({ children }: { children: React.ReactNode }) {
-  const router = useRouter();
+  const { navigateWithLoader } = useNavigationTransition();
   const privacyCurtain = useSettingsStore((s) => s.privacyCurtain);
   const quickHideShortcut = useSettingsStore((s) => s.quickHideShortcut);
   const tabDisguise = useSettingsStore((s) => s.tabDisguise);
   const reduceMotion = useSettingsStore((s) => s.reduceMotion);
-  const totalUnread = useChatStore((s) =>
-    s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
-  );
+  const vaultReady = useVaultStore((s) => s.isReady);
+  const chats = useChatStore((s) => s.chats);
+  const totalUnread = chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0);
 
   const [curtainActive, setCurtainActive] = useState(false);
   const [panicActive, setPanicActive] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const lastEscRef = useRef<number>(0);
+
+  // Mount WebSocket relay and incoming packet dispatcher globally across all routes
+  useEffect(() => {
+    if (!vaultReady) return;
+    void startChatServices().catch(() => {});
+  }, [vaultReady]);
+
+  // Unlock Web Audio on first user interaction for Safari notification chimes
+  useEffect(() => attachAudioUnlockListeners(), []);
+
+  // Cross-tab BroadcastChannel + localStorage sync for pending requests
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
+        channel.onmessage = (event) => {
+          if (event.data?.type === "pending_requests_updated") {
+            useChatStore.getState().syncPendingRequestsFromStorage();
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PENDING_REQUESTS_STORAGE_KEY) {
+        useChatStore.getState().syncPendingRequestsFromStorage();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+    };
+  }, []);
 
   // Sync Stealth Tab Disguise & Unread Document Title Counter
   useEffect(() => {
@@ -37,19 +84,30 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
     }
   }, [tabDisguise, totalUnread]);
 
-  // Flush read receipts immediately when returning to a visible, focused tab
+  // Flush read receipts on focus and pause repeating CSS animations when tab is hidden
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    const handleReturnFocus = () => {
+    const syncVisibility = () => {
+      const hidden = document.visibilityState === "hidden";
+      if (hidden) {
+        document.documentElement.setAttribute("data-tab-hidden", "true");
+      } else {
+        document.documentElement.removeAttribute("data-tab-hidden");
+        void useChatStore.getState().flushReadReceipts().catch(() => {});
+      }
+    };
+    const handleFocus = () => {
       if (document.visibilityState === "visible") {
         void useChatStore.getState().flushReadReceipts().catch(() => {});
       }
     };
-    document.addEventListener("visibilitychange", handleReturnFocus);
-    window.addEventListener("focus", handleReturnFocus);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    window.addEventListener("focus", handleFocus);
     return () => {
-      document.removeEventListener("visibilitychange", handleReturnFocus);
-      window.removeEventListener("focus", handleReturnFocus);
+      document.removeEventListener("visibilitychange", syncVisibility);
+      window.removeEventListener("focus", handleFocus);
+      document.documentElement.removeAttribute("data-tab-hidden");
     };
   }, []);
 
@@ -131,26 +189,40 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
     return () => window.removeEventListener(QUICK_HIDE_EVENT, onQuickHide);
   }, []);
 
-  // Global keyboard shortcuts: Shift+Esc / Double-tap Esc quick-hide + Alt+1..5 section nav
+  // Global keyboard shortcuts: Ctrl/Cmd+K, ?, Alt+U, Alt+1..5, Shift+Esc / Double-tap Esc
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      // Quick-Hide Panic Shortcut
-      if (quickHideShortcut && event.key === "Escape") {
-        if (event.shiftKey) {
-          event.preventDefault();
-          setPanicActive(true);
-          return;
-        }
-        const now = Date.now();
-        if (now - lastEscRef.current <= 450) {
-          lastEscRef.current = 0;
-          setPanicActive(true);
-          return;
-        }
-        lastEscRef.current = now;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        setPaletteOpen((prev) => !prev);
+        setPaletteQuery("");
+        return;
       }
 
-      // Alt+1..5 section navigation (ignore when typing inside an input/textarea)
+      if (event.key === "Escape") {
+        if (paletteOpen || shortcutsOpen) {
+          event.preventDefault();
+          setPaletteOpen(false);
+          setShortcutsOpen(false);
+          return;
+        }
+        if (quickHideShortcut) {
+          if (event.shiftKey) {
+            event.preventDefault();
+            setPanicActive(true);
+            return;
+          }
+          const now = Date.now();
+          if (now - lastEscRef.current <= 450) {
+            lastEscRef.current = 0;
+            setPanicActive(true);
+            return;
+          }
+          lastEscRef.current = now;
+        }
+      }
+
       const target = event.target as HTMLElement | null;
       const isEditable =
         target &&
@@ -158,29 +230,47 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
 
+      if (!isEditable && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === "?") {
+        event.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
       if (event.altKey && !event.ctrlKey && !event.metaKey && !isEditable) {
+        if (event.key.toLowerCase() === "u") {
+          event.preventDefault();
+          const state = useChatStore.getState();
+          const unreadChat = state.chats.find((c) => c.unreadCount > 0 && c.id !== state.activeChatId)
+            ?? state.chats.find((c) => c.unreadCount > 0);
+          if (unreadChat) {
+            state.setActiveChat(unreadChat.id);
+            navigateWithLoader("/chats");
+          }
+          return;
+        }
         if (event.key === "1") {
           event.preventDefault();
-          router.push("/chats");
+          navigateWithLoader("/chats");
         } else if (event.key === "2") {
           event.preventDefault();
-          router.push("/chats?view=add-person");
+          navigateWithLoader("/chats?view=add-person");
         } else if (event.key === "3") {
           event.preventDefault();
-          router.push("/notes");
+          navigateWithLoader("/notes");
         } else if (event.key === "4") {
           event.preventDefault();
-          router.push("/chats?view=guide");
+          navigateWithLoader("/chats?view=guide");
         } else if (event.key === "5") {
           event.preventDefault();
-          router.push("/settings");
+          navigateWithLoader("/settings");
         }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [quickHideShortcut, router]);
+  }, [quickHideShortcut, navigateWithLoader, paletteOpen, shortcutsOpen]);
 
   const handleReturn = useCallback(() => {
     setPanicActive(false);
@@ -188,6 +278,9 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
   }, []);
 
   const showBlur = curtainActive || panicActive;
+  const filteredChats = paletteQuery.trim()
+    ? chats.filter((c) => c.alias.toLowerCase().includes(paletteQuery.trim().toLowerCase()))
+    : chats.slice(0, 6);
 
   return (
     <>
@@ -196,6 +289,141 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
       >
         {children}
       </div>
+
+      {/* Command Palette (Ctrl/Cmd + K) */}
+      {paletteOpen && (
+        <div
+          data-testid="command-palette"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick command palette"
+          onClick={() => setPaletteOpen(false)}
+          className="fixed inset-0 z-[120] flex items-start justify-center bg-black/50 pt-20 px-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-[var(--shadow-card)]"
+          >
+            <div className="flex items-center gap-2 border-b border-[var(--border)] pb-2.5 px-1">
+              <Search className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+              <input
+                type="text"
+                autoFocus
+                value={paletteQuery}
+                onChange={(e) => setPaletteQuery(e.target.value)}
+                placeholder="Jump to chat or section..."
+                className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(false)}
+                aria-label="Close palette"
+                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
+              {[
+                { label: "Chats", href: "/chats" },
+                { label: "Contacts & QR", href: "/contacts" },
+                { label: "Notes to Self", href: "/notes" },
+                { label: "Guide", href: "/guide" },
+                { label: "Settings", href: "/settings" },
+              ]
+                .filter((item) =>
+                  item.label.toLowerCase().includes(paletteQuery.trim().toLowerCase()),
+                )
+                .map((item) => (
+                  <button
+                    key={item.href}
+                    type="button"
+                    onClick={() => {
+                      setPaletteOpen(false);
+                      navigateWithLoader(item.href);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                  >
+                    <span>{item.label}</span>
+                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+                      {item.href}
+                    </span>
+                  </button>
+                ))}
+              {filteredChats.length > 0 && (
+                <div className="pt-1 border-t border-[var(--border)]">
+                  {filteredChats.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setPaletteOpen(false);
+                        useChatStore.getState().setActiveChat(c.id);
+                        navigateWithLoader("/chats");
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                    >
+                      <span className="truncate">{c.alias}</span>
+                      {c.unreadCount > 0 && (
+                        <span className="rounded-full bg-[#10B981] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#04140E]">
+                          {c.unreadCount}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Modal (?) */}
+      {shortcutsOpen && (
+        <div
+          data-testid="shortcuts-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Keyboard shortcuts"
+          onClick={() => setShortcutsOpen(false)}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 px-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)]"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--border)]">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                Keyboard Shortcuts
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                aria-label="Close shortcuts"
+                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <ul className="mt-3 space-y-2 text-xs text-[var(--text-secondary)]">
+              {[
+                ["Ctrl / Cmd + K", "Quick command palette"],
+                ["Alt + U", "Jump to next unread thread"],
+                ["Alt + 1..5", "Switch main sections"],
+                ["Shift + Esc", "Quick-Hide privacy curtain"],
+                ["?", "Toggle this shortcut guide"],
+              ].map(([keys, desc]) => (
+                <li key={keys} className="flex items-center justify-between gap-2">
+                  <span>{desc}</span>
+                  <kbd className="rounded border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]">
+                    {keys}
+                  </kbd>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {showBlur && (
         <div

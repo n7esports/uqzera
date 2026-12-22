@@ -178,11 +178,21 @@ export default function AddPersonWorkspace({
   const [pendingNicknames, setPendingNicknames] = useState<Record<string, string>>({});
   const [pendingBusyKey, setPendingBusyKey] = useState<string | null>(null);
 
+  const [highContrastQr, setHighContrastQr] = useState(false);
+  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const detectorRef = useRef<{
+    detect: (_img: ImageData) => Promise<Array<{ rawValue: string }>>;
+  } | null>(null);
+
   const stopCamera = useCallback(() => {
     scanningRef.current = false;
     if (animationRef.current) {
       cancelAnimationFrame(animationRef.current);
       animationRef.current = undefined;
+    }
+    if (scanTimerRef.current) {
+      clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
     }
     if (videoRef.current?.srcObject) {
       const stream = videoRef.current.srcObject as MediaStream;
@@ -199,19 +209,55 @@ export default function AddPersonWorkspace({
     return () => stopCamera();
   }, [mode, stopCamera]);
 
+  const extractShareIdPayload = useCallback((raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    // Direct uqz1.<128 hex> match (case-insensitive, works inside URLs, query params, or text)
+    const uqzMatch = trimmed.match(/(uqz1\.[0-9a-fA-F]{128})/);
+    if (uqzMatch) return uqzMatch[1].toLowerCase();
+    // JSON payload fallback: { shareId / id / key }
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        for (const k of ["shareId", "share_id", "id", "key", "pubKey"]) {
+          if (typeof parsed[k] === "string") {
+            const inner = parsed[k].trim();
+            const m = inner.match(/(uqz1\.[0-9a-fA-F]{128})/);
+            if (m) return m[1].toLowerCase();
+          }
+        }
+      } catch {
+        // Not valid JSON
+      }
+    }
+    return trimmed;
+  }, []);
+
   const handleDecodedPayload = useCallback(
     (raw: string) => {
-      const match = raw.match(/(uqz1\.[0-9a-fA-F]{128})/);
-      const extracted = match ? match[1] : raw.trim();
+      const extracted = extractShareIdPayload(raw);
+      if (!extracted) {
+        setCameraError("QR code did not contain a valid UQZERA Share ID.");
+        return;
+      }
       setShareIdInput(extracted);
       setFormError(null);
       setUploadError(null);
+      setCameraError(null);
       setAddedChat(null);
       stopCamera();
       setMode("add");
     },
-    [stopCamera],
+    [extractShareIdPayload, stopCamera],
   );
+
+  const scheduleNextScan = useCallback((fn: () => void) => {
+    if (!scanningRef.current) return;
+    scanTimerRef.current = setTimeout(() => {
+      scanTimerRef.current = null;
+      fn();
+    }, 150);
+  }, []);
 
   const scanFrame = useCallback(() => {
     if (!scanningRef.current || !videoRef.current || !canvasRef.current) return;
@@ -219,13 +265,18 @@ export default function AddPersonWorkspace({
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
-    if (video.readyState === video.HAVE_ENOUGH_DATA && ctx && video.videoWidth > 0) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (video.readyState >= 2 && ctx && video.videoWidth > 0 && video.videoHeight > 0) {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const scale = Math.min(1, 640 / Math.max(vw, vh));
+      const dw = Math.max(1, Math.round(vw * scale));
+      const dh = Math.max(1, Math.round(vh * scale));
+      canvas.width = dw;
+      canvas.height = dh;
+      ctx.drawImage(video, 0, 0, dw, dh);
+      const fullFrame = ctx.getImageData(0, 0, dw, dh);
 
-      const code = jsQR(imageData.data, canvas.width, canvas.height, {
+      const code = jsQR(fullFrame.data, dw, dh, {
         inversionAttempts: "attemptBoth",
       });
       if (code?.data) {
@@ -233,65 +284,89 @@ export default function AddPersonWorkspace({
         return;
       }
 
+      // Centered square ROI crop fallback for distant/small QR codes
+      const side = Math.min(dw, dh);
+      const roiSize = Math.round(side * 0.72);
+      if (roiSize >= 120) {
+        const rx = Math.floor((dw - roiSize) / 2);
+        const ry = Math.floor((dh - roiSize) / 2);
+        const roiData = ctx.getImageData(rx, ry, roiSize, roiSize);
+        const roiCode = jsQR(roiData.data, roiSize, roiSize, {
+          inversionAttempts: "attemptBoth",
+        });
+        if (roiCode?.data) {
+          handleDecodedPayload(roiCode.data);
+          return;
+        }
+      }
+
       if (typeof window !== "undefined" && "BarcodeDetector" in window) {
         try {
-          const DetectorCtor = (window as unknown as {
-            BarcodeDetector: new (_opts: { formats: string[] }) => {
-              detect: (_img: ImageData) => Promise<Array<{ rawValue: string }>>;
-            };
-          }).BarcodeDetector;
-          const detector = new DetectorCtor({ formats: ["qr_code"] });
-          detector
-            .detect(imageData)
+          if (!detectorRef.current) {
+            const DetectorCtor = (window as unknown as {
+              BarcodeDetector: new (_opts: { formats: string[] }) => {
+                detect: (_img: ImageData) => Promise<Array<{ rawValue: string }>>;
+              };
+            }).BarcodeDetector;
+            detectorRef.current = new DetectorCtor({ formats: ["qr_code"] });
+          }
+          detectorRef.current
+            .detect(fullFrame)
             .then((codes) => {
               if (codes.length > 0 && codes[0].rawValue) {
                 handleDecodedPayload(codes[0].rawValue);
-              } else if (scanningRef.current) {
-                animationRef.current = requestAnimationFrame(scanFrame);
+              } else {
+                scheduleNextScan(scanFrame);
               }
             })
             .catch(() => {
-              if (scanningRef.current) {
-                animationRef.current = requestAnimationFrame(scanFrame);
-              }
+              scheduleNextScan(scanFrame);
             });
           return;
         } catch {
-          // Fall through to next animation frame
+          // Fall through to throttled jsQR loop
         }
       }
     }
 
-    if (scanningRef.current) {
-      animationRef.current = requestAnimationFrame(scanFrame);
-    }
-  }, [handleDecodedPayload]);
+    scheduleNextScan(scanFrame);
+  }, [handleDecodedPayload, scheduleNextScan]);
 
   const startCamera = useCallback(async () => {
     setCameraError(null);
+    if (typeof window !== "undefined" && !window.isSecureContext && window.location.hostname !== "localhost") {
+      setCameraError("Camera access requires HTTPS. Upload a QR screenshot instead.");
+      return;
+    }
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setCameraError("Camera API is unavailable in this browser. Upload a QR screenshot instead.");
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
+        video: { facingMode: { ideal: "environment" } },
       });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        videoRef.current.setAttribute("playsinline", "true");
+        videoRef.current.muted = true;
         await videoRef.current.play().catch(() => undefined);
         scanningRef.current = true;
         setScanning(true);
-        animationRef.current = requestAnimationFrame(scanFrame);
+        scheduleNextScan(scanFrame);
+      } else {
+        stream.getTracks().forEach((t) => t.stop());
       }
     } catch (err) {
       const message =
         err instanceof DOMException && err.name === "NotAllowedError"
-          ? "Camera permission denied. Allow camera access or upload a QR screenshot."
-          : "Unable to access camera. Check device permissions or upload a QR screenshot.";
+          ? "Camera permission denied. Allow camera access in browser settings or upload a QR screenshot."
+          : err instanceof DOMException && err.name === "NotFoundError"
+            ? "No camera device found. Upload a QR screenshot instead."
+            : "Unable to access camera. Check device permissions or upload a QR screenshot.";
       setCameraError(message);
     }
-  }, [scanFrame]);
+  }, [scanFrame, scheduleNextScan]);
 
   const handleFileUpload = useCallback(
     async (file: File) => {
@@ -313,7 +388,8 @@ export default function AddPersonWorkspace({
         const img = document.createElement("img");
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
-          img.onerror = () => reject(new Error("Unreadable image file. Please choose a valid PNG, JPEG, or WebP screenshot."));
+          img.onerror = () =>
+            reject(new Error("Unreadable image file. Please choose a valid PNG, JPEG, or WebP screenshot."));
           img.src = objectUrl;
         });
 
@@ -323,7 +399,23 @@ export default function AddPersonWorkspace({
           throw new Error("Unreadable image dimensions.");
         }
 
-        const decodeAtMaxDim = async (maxDim: number): Promise<string | null> => {
+        const boostContrast = (data: Uint8ClampedArray): Uint8ClampedArray => {
+          const out = new Uint8ClampedArray(data.length);
+          for (let i = 0; i < data.length; i += 4) {
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            const v = lum > 128 ? 255 : 0;
+            out[i] = v;
+            out[i + 1] = v;
+            out[i + 2] = v;
+            out[i + 3] = 255;
+          }
+          return out;
+        };
+
+        const decodeAtMaxDim = async (
+          maxDim: number,
+          applyContrastBoost: boolean,
+        ): Promise<string | null> => {
           const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH));
           const width = Math.max(1, Math.round(naturalW * scale));
           const height = Math.max(1, Math.round(naturalH * scale));
@@ -336,13 +428,14 @@ export default function AddPersonWorkspace({
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
           const imageData = ctx.getImageData(0, 0, width, height);
+          const pixels = applyContrastBoost ? boostContrast(imageData.data) : imageData.data;
 
-          const qrResult = jsQR(imageData.data, width, height, {
+          const qrResult = jsQR(pixels, width, height, {
             inversionAttempts: "attemptBoth",
           });
           if (qrResult?.data) return qrResult.data;
 
-          if (typeof window !== "undefined" && "BarcodeDetector" in window) {
+          if (!applyContrastBoost && typeof window !== "undefined" && "BarcodeDetector" in window) {
             try {
               const DetectorCtor = (window as unknown as {
                 BarcodeDetector: new (_opts: { formats: string[] }) => {
@@ -355,16 +448,22 @@ export default function AddPersonWorkspace({
                 return codes[0].rawValue;
               }
             } catch {
-              // Ignore detector errors and fall back to next scale
+              // Ignore detector errors and fall back to next pass
             }
           }
           return null;
         };
 
-        // Try downscaled high-DPI first (1600px), then 960px for noisy/dense phone screenshots.
-        let decoded = await decodeAtMaxDim(1600);
+        // Multi-scale passes: 1600px -> 960px -> 640px, then contrast-boosted 960px.
+        let decoded = await decodeAtMaxDim(1600, false);
         if (!decoded && Math.max(naturalW, naturalH) > 960) {
-          decoded = await decodeAtMaxDim(960);
+          decoded = await decodeAtMaxDim(960, false);
+        }
+        if (!decoded && Math.max(naturalW, naturalH) > 640) {
+          decoded = await decodeAtMaxDim(640, false);
+        }
+        if (!decoded) {
+          decoded = await decodeAtMaxDim(960, true);
         }
 
         if (decoded) {
@@ -990,6 +1089,7 @@ export default function AddPersonWorkspace({
                   ref={videoRef}
                   playsInline
                   muted
+                  autoPlay
                   className={`h-full w-full object-cover ${scanning ? "block" : "hidden"}`}
                 />
                 <canvas ref={canvasRef} className="hidden" />
@@ -1121,11 +1221,30 @@ export default function AddPersonWorkspace({
 
               {myShareId ? (
                 <>
-                  <div className="flex flex-col items-center gap-2.5 py-1">
-                    <BoxQRCode payload={myShareId} size={200} />
-                    <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                      High error-correction QR · scannable on any camera
-                    </p>
+                  <div className="flex flex-col items-center gap-3 py-1">
+                    <BoxQRCode
+                      payload={myShareId}
+                      size={212}
+                      highContrast={highContrastQr}
+                    />
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                        High error-correction QR · scannable on any camera
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="qr-high-contrast-toggle"
+                        aria-pressed={highContrastQr}
+                        onClick={() => setHighContrastQr((v) => !v)}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          highContrastQr
+                            ? "border-[var(--accent)] bg-[var(--selected)] text-[var(--accent)]"
+                            : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                        }`}
+                      >
+                        {highContrastQr ? "High-contrast: On" : "High-contrast mode"}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2.5">

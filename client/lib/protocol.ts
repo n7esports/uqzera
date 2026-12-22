@@ -25,6 +25,7 @@ export interface InnerPayload {
   ephemeralTimer?: number;
   attachment?: MessageAttachment;
   replyTo?: { id: string; alias: string; excerpt: string };
+  sealedSenderPubKey?: string;
 }
 
 const REPLY_REF_MAX_EXCERPT = 200;

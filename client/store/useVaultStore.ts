@@ -273,9 +273,22 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   resetLocalIdentity: async () => {
     if (typeof window === "undefined") return;
     try {
+      const sqliteStore = await import("../lib/sqliteStore");
+      await sqliteStore.clearStore();
+    } catch {
+      // Ignore if SQLite store was not yet initialized.
+    }
+    try {
       await wipeVaultDatabase();
     } catch {
       // Proceed even if an older store was already missing.
+    }
+    try {
+      window.localStorage.removeItem("uqzera.accepted-peers.v1");
+      window.localStorage.removeItem("uqzera.pending-requests.v1");
+      window.localStorage.removeItem("uqzera.safety-fingerprints.v1");
+    } catch {
+      // Ignore storage cleanup errors.
     }
     set({
       isReady: false,
