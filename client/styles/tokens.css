@@ -3,92 +3,104 @@
   --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), 'JetBrains Mono', ui-monospace, monospace;
 
-  /* === Canonical Semantic Tokens — Dark (Obsidian & Emerald) === */
-  --rail: #080C14;
-  --rail-icon: #9CA3AF;
-  --rail-icon-hover: #F3F4F6;
-  --rail-active: #10B981;
-  --rail-active-bg: rgba(16, 185, 129, 0.14);
-  --rail-active-bg-hover: rgba(16, 185, 129, 0.22);
-  --rail-active-border: rgba(16, 185, 129, 0.35);
-  --rail-avatar-bg: #1F2937;
-  --rail-border: rgba(255, 255, 255, 0.08);
-  --rail-hover: rgba(255, 255, 255, 0.06);
-
-  --sidebar: #0A0D14;
-  --canvas: #0A0D14;
-  --surface: #121824;
-  --surface-subtle: #0F141E;
-  --subbar: #080C14;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --hover: rgba(255, 255, 255, 0.05);
-  --selected: rgba(16, 185, 129, 0.12);
+  /* === True Neutral Obsidian Dark Tokens (zero bluish cast) === */
+  --bg-canvas: #08090C;
+  --bg-rail: #0C0E12;
+  --bg-panel: #111318;
+  --bg-elevated: #171A21;
+  --bg-composer: #14171D;
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
 
   --accent: #10B981;
   --accent-hover: #059669;
   --accent-teal: #0F766E;
+  --accent-muted: rgba(16, 185, 129, 0.12);
   --accent-tint: rgba(16, 185, 129, 0.12);
+  --accent-border: rgba(16, 185, 129, 0.34);
   --accent-soft: #34D399;
   --on-accent: #04140E;
 
-  --bubble-out: #0D2926;
-  --bubble-out-border: rgba(16, 185, 129, 0.25);
-  --bubble-out-text: #F3F4F6;
-  --bubble-in: #121824;
-  --bubble-in-border: rgba(255, 255, 255, 0.08);
+  --tick-sent: #7C8594;
+  --tick-delivered: #7C8594;
   --tick-read: #38BDF8;
 
-  --composer-dock: #0A0D14;
-  --composer-input: #121824;
-
-  --text-primary: #F3F4F6;
-  --text-body: #E5E7EB;
+  --text-primary: #F1F5F9;
+  --text-body: #E2E8F0;
   --text-secondary: #9CA3AF;
-  --text-muted: #9CA3AF;
-  --text-disabled: #6B7280;
-  --text-inverse: #080C14;
+  --text-muted: #6B7280;
+  --text-disabled: #525B6B;
+  --text-inverse: #08090C;
 
   --danger: #EF4444;
   --danger-bg: rgba(239, 68, 68, 0.12);
   --warning: #F59E0B;
   --warning-bg: rgba(245, 158, 11, 0.12);
 
-  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.40);
-  --shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.50);
-  --code-bg: #0F141E;
-  --overlay-scrim: rgba(0, 0, 0, 0.60);
+  /* Canonical semantic mappings */
+  --rail: var(--bg-rail);
+  --rail-icon: #9CA3AF;
+  --rail-icon-hover: #F1F5F9;
+  --rail-active: var(--accent);
+  --rail-active-bg: var(--accent-muted);
+  --rail-active-bg-hover: rgba(16, 185, 129, 0.18);
+  --rail-active-border: var(--accent-border);
+  --rail-avatar-bg: var(--bg-elevated);
+  --rail-border: var(--border-hairline);
+  --rail-hover: rgba(255, 255, 255, 0.06);
+
+  --sidebar: var(--bg-panel);
+  --canvas: var(--bg-canvas);
+  --surface: var(--bg-panel);
+  --surface-subtle: var(--bg-elevated);
+  --subbar: var(--bg-rail);
+  --border: var(--border-hairline);
+  --hover: var(--bg-elevated);
+  --selected: var(--accent-muted);
+
+  --bubble-out: #0D2621;
+  --bubble-out-border: rgba(16, 185, 129, 0.24);
+  --bubble-out-text: #F1F5F9;
+  --bubble-in: #14171D;
+  --bubble-in-border: var(--border-hairline);
+
+  --composer-dock: var(--bg-composer);
+  --composer-input: #1A1E26;
+  --composer-text: #F1F5F9;
+  --composer-placeholder: #9CA3AF;
+
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.32);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.44);
+  --code-bg: #14171D;
+  --overlay-scrim: rgba(0, 0, 0, 0.56);
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
 
-  /* === Backward-compatible aliases === */
-  --bg-frame: var(--rail);
-  --bg-rail: var(--rail);
-  --bg-app: var(--canvas);
-  --bg-sidebar: var(--sidebar);
-  --sidebar-bg: var(--sidebar);
+  /* Backward-compatible aliases */
+  --bg-frame: var(--bg-rail);
+  --bg-app: var(--bg-canvas);
+  --bg-sidebar: var(--bg-panel);
+  --sidebar-bg: var(--bg-panel);
   --sidebar-blur: none;
-  --bg-panel: var(--surface);
-  --bg-base: var(--canvas);
-  --bg-card: var(--surface);
-  --bg-elevated: var(--surface);
-  --bg-input: var(--surface);
+  --bg-base: var(--bg-canvas);
+  --bg-card: var(--bg-panel);
+  --bg-input: var(--bg-elevated);
   --bg-hover: var(--hover);
   --bg-selected: var(--selected);
-  --elevated: var(--surface);
-  --subtle-surface: var(--surface-subtle);
-  --input: var(--surface);
-  --composer: var(--composer-dock);
-  --composer-bg: var(--composer-dock);
+  --elevated: var(--bg-elevated);
+  --subtle-surface: var(--bg-elevated);
+  --input: var(--bg-elevated);
+  --composer: var(--bg-composer);
+  --composer-bg: var(--bg-composer);
   --msg-me-bg: var(--bubble-out);
   --msg-me-border: var(--bubble-out-border);
   --msg-peer-bg: var(--bubble-in);
   --msg-peer-border: var(--bubble-in-border);
   --accent-emerald: var(--accent);
   --accent-subtle: var(--selected);
-  --border-subtle: var(--border);
-  --border-default: var(--border);
-  --border-separator: var(--border);
-  --hairline: var(--border);
+  --border-subtle: var(--border-hairline);
+  --border-default: var(--border-hairline);
+  --border-separator: var(--border-hairline);
+  --hairline: var(--border-hairline);
   --status-success: var(--accent);
   --status-warning: var(--warning);
   --status-danger: var(--danger);
@@ -96,15 +108,15 @@
   --chat-sent: var(--bubble-out);
   --chat-received: var(--bubble-in);
   --shadow-panel: var(--shadow-card);
-  --inner-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
-  --glass-bg: var(--surface);
-  --glass-bg-strong: var(--surface);
-  --glass-border: var(--border);
-  --glass-highlight: rgba(255, 255, 255, 0.02);
+  --inner-highlight: none;
+  --glass-bg: var(--bg-panel);
+  --glass-bg-strong: var(--bg-panel);
+  --glass-border: var(--border-hairline);
+  --glass-highlight: none;
   --glass-shadow: var(--shadow-card);
   --glass-blur: none;
 
-  /* Shape & Space */
+  /* Shape & Space (4px base rhythm) */
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
@@ -118,57 +130,100 @@
 
 [data-theme="light"],
 .light {
-  /* === Canonical Semantic Tokens — Light (Charcoal Rail + Minimal Light) === */
-  --rail: #161B22;
-  --rail-icon: #94A3B8;
-  --rail-active: #10B981;
-  --rail-border: rgba(255, 255, 255, 0.08);
-  --rail-hover: rgba(255, 255, 255, 0.06);
-
-  --sidebar: #FFFFFF;
-  --canvas: #F3F4F6;
-  --surface: #FFFFFF;
-  --surface-subtle: #F8FAFC;
-  --subbar: #FFFFFF;
-  --border: #E2E8F0;
-  --border-strong: #CBD5E1;
-  --hover: rgba(15, 23, 42, 0.05);
-  --selected: #E6F4F1;
+  /* === Soft Neutral Workspace + Dark Grayish Rail & Composer === */
+  --bg-rail: #1C1F26;
+  --bg-composer: #1F232B;
+  --bg-canvas: #F3F4F6;
+  --bg-panel: #FFFFFF;
+  --bg-elevated: #E9EDF1;
+  --border-hairline: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
 
   --accent: #0F766E;
   --accent-hover: #115E59;
   --accent-teal: #0F766E;
-  --accent-tint: #E6F4F1;
+  --accent-muted: rgba(15, 118, 110, 0.10);
+  --accent-tint: rgba(15, 118, 110, 0.10);
+  --accent-border: rgba(15, 118, 110, 0.32);
   --accent-soft: #0F766E;
   --on-accent: #FFFFFF;
 
-  --bubble-out: #E6F4F1;
-  --bubble-out-border: #B2DFDB;
-  --bubble-out-text: #0F172A;
-  --bubble-in: #FFFFFF;
-  --bubble-in-border: #E2E8F0;
-  --tick-read: #0284C7;
-
-  --composer-dock: #E9EDF2;
-  --composer-input: #FFFFFF;
-
-  --text-primary: #111827;
-  --text-body: #374151;
-  --text-secondary: #4B5563;
-  --text-muted: #4B5563;
-  --text-disabled: #6B7280;
+  --text-primary: #0F172A;
+  --text-body: #1E293B;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+  --text-disabled: #94A3B8;
   --text-inverse: #FFFFFF;
 
-  --danger: #B91C1C;
+  --tick-sent: #64748B;
+  --tick-delivered: #64748B;
+  --tick-read: #0284C7;
+
+  --rail: var(--bg-rail);
+  --rail-icon: #E5E7EB;
+  --rail-icon-hover: #FFFFFF;
+  --rail-active: #10B981;
+  --rail-active-bg: rgba(16, 185, 129, 0.14);
+  --rail-active-bg-hover: rgba(16, 185, 129, 0.22);
+  --rail-active-border: rgba(16, 185, 129, 0.35);
+  --rail-avatar-bg: #2A2F3A;
+  --rail-border: rgba(255, 255, 255, 0.08);
+  --rail-hover: rgba(255, 255, 255, 0.08);
+
+  --sidebar: var(--bg-panel);
+  --canvas: var(--bg-canvas);
+  --surface: var(--bg-panel);
+  --surface-subtle: var(--bg-elevated);
+  --subbar: var(--bg-panel);
+  --border: var(--border-hairline);
+  --hover: var(--bg-elevated);
+  --selected: var(--accent-muted);
+
+  --bubble-out: #E6F4F1;
+  --bubble-out-border: rgba(15, 118, 110, 0.24);
+  --bubble-out-text: #0F172A;
+  --bubble-in: #FFFFFF;
+  --bubble-in-border: var(--border-hairline);
+
+  --composer-dock: var(--bg-composer);
+  --composer-input: #272C36;
+  --composer-text: #F3F4F6;
+  --composer-placeholder: #9CA3AF;
+
+  --danger: #DC2626;
   --danger-bg: #FEF2F2;
-  --warning: #B45309;
+  --warning: #D97706;
   --warning-bg: #FFFBEB;
 
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-menu: 0 8px 24px rgba(15, 23, 42, 0.10);
-  --code-bg: #F8FAFC;
+  --shadow-menu: 0 8px 20px rgba(15, 23, 42, 0.10);
+  --code-bg: #E9EDF1;
   --overlay-scrim: rgba(15, 23, 42, 0.25);
-  --scrollbar-thumb: rgba(15, 23, 42, 0.20);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.18);
   --inner-highlight: none;
-  --glass-highlight: rgba(15, 23, 42, 0.02);
+  --glass-highlight: none;
+}
+
+/* Third Accent Preset: Cyan Slate (#0EA5E9) */
+[data-accent="cyan"] {
+  --accent: #0EA5E9;
+  --accent-hover: #0284C7;
+  --accent-muted: rgba(14, 165, 233, 0.12);
+  --accent-tint: rgba(14, 165, 233, 0.12);
+  --accent-border: rgba(14, 165, 233, 0.34);
+  --accent-soft: #38BDF8;
+  --selected: rgba(14, 165, 233, 0.12);
+  --rail-active: #0EA5E9;
+}
+
+/* Second Accent Preset: Teal (#0F766E) */
+[data-accent="teal"] {
+  --accent: #0F766E;
+  --accent-hover: #115E59;
+  --accent-muted: rgba(15, 118, 110, 0.12);
+  --accent-tint: rgba(15, 118, 110, 0.12);
+  --accent-border: rgba(15, 118, 110, 0.34);
+  --accent-soft: #14B8A6;
+  --selected: rgba(15, 118, 110, 0.12);
+  --rail-active: #0F766E;
 }

@@ -21,22 +21,22 @@ const QR_PALETTES: Record<
   }
 > = {
   dark: {
-    bg: "#080C14",
+    bg: "#08090C",
     fg: "#E6FFF6",
     finder: "#10B981",
-    border: "rgba(16, 185, 129, 0.30)",
-    keyBg: "#121824",
-    keyBorder: "rgba(16, 185, 129, 0.40)",
+    border: "rgba(16, 185, 129, 0.34)",
+    keyBg: "#111318",
+    keyBorder: "rgba(16, 185, 129, 0.34)",
     keyFg: "#10B981",
-    surfaceClass: "bg-[#080C14]",
+    surfaceClass: "bg-[#08090C]",
   },
   light: {
     bg: "#FFFFFF",
-    fg: "#080C14",
+    fg: "#08090C",
     finder: "#0F766E",
     border: "#CBD5E1",
     keyBg: "#FFFFFF",
-    keyBorder: "rgba(15, 118, 110, 0.35)",
+    keyBorder: "rgba(15, 118, 110, 0.32)",
     keyFg: "#0F766E",
     surfaceClass: "bg-white",
   },
@@ -44,9 +44,9 @@ const QR_PALETTES: Record<
 
 const HIGH_CONTRAST_PALETTE = {
   bg: "#FFFFFF",
-  fg: "#080C14",
-  finder: "#080C14",
-  border: "rgba(16, 185, 129, 0.35)",
+  fg: "#08090C",
+  finder: "#08090C",
+  border: "rgba(16, 185, 129, 0.34)",
   keyBg: "#FFFFFF",
   keyBorder: "#CBD5E1",
   keyFg: "#0F766E",

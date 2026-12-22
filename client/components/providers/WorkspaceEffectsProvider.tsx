@@ -111,7 +111,8 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
     };
   }, []);
 
-  // Sync Reduce Motion attribute on <html>
+  // Sync Reduce Motion and Accent Preset attributes on <html>
+  const accentPreset = useSettingsStore((s) => s.accentPreset);
   useEffect(() => {
     if (typeof document === "undefined") return;
     if (reduceMotion) {
@@ -119,7 +120,12 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
     } else {
       document.documentElement.removeAttribute("data-reduce-motion");
     }
-  }, [reduceMotion]);
+    if (accentPreset && accentPreset !== "emerald") {
+      document.documentElement.setAttribute("data-accent", accentPreset);
+    } else {
+      document.documentElement.removeAttribute("data-accent");
+    }
+  }, [reduceMotion, accentPreset]);
 
   // iOS VisualViewport lock: prevent keyboard scroll-shift and pinch-zoom jitter
   useEffect(() => {
