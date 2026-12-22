@@ -82,19 +82,30 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
     }
   }, [tabDisguise, totalUnread]);
 
-  // Flush read receipts immediately when returning to a visible, focused tab
+  // Flush read receipts on focus and pause repeating CSS animations when tab is hidden
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    const handleReturnFocus = () => {
+    const syncVisibility = () => {
+      const hidden = document.visibilityState === "hidden";
+      if (hidden) {
+        document.documentElement.setAttribute("data-tab-hidden", "true");
+      } else {
+        document.documentElement.removeAttribute("data-tab-hidden");
+        void useChatStore.getState().flushReadReceipts().catch(() => {});
+      }
+    };
+    const handleFocus = () => {
       if (document.visibilityState === "visible") {
         void useChatStore.getState().flushReadReceipts().catch(() => {});
       }
     };
-    document.addEventListener("visibilitychange", handleReturnFocus);
-    window.addEventListener("focus", handleReturnFocus);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    window.addEventListener("focus", handleFocus);
     return () => {
-      document.removeEventListener("visibilitychange", handleReturnFocus);
-      window.removeEventListener("focus", handleReturnFocus);
+      document.removeEventListener("visibilitychange", syncVisibility);
+      window.removeEventListener("focus", handleFocus);
+      document.documentElement.removeAttribute("data-tab-hidden");
     };
   }, []);
 

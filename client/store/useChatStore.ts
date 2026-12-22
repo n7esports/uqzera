@@ -114,6 +114,8 @@ export interface ChatState {
   acceptPendingRequest: (senderKey: string, nickname?: string) => Promise<void>;
   dismissPendingRequest: (senderKey: string) => void;
   syncPendingRequestsFromStorage: () => void;
+  confirmPeerKeyChange: (chatId: string) => Promise<void>;
+  setDraftText: (chatId: string, draft: string) => void;
   setRelayStatus: (status: "disconnected" | "connecting" | "connected" | "error") => void;
   reconnectRelay: () => void;
   setActiveChat: (chatId: string | null) => void;
@@ -771,12 +773,24 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
     (c) => Boolean(c.peerSigningPubKey) && c.peerSigningPubKey === packet.senderPubKey,
   );
 
-  // Enforce strict identity key pinning: reject spoofed encryption/signing key mismatches.
+  // Enforce strict identity key pinning: pause silent acceptance and flag keyChangeWarning.
   if (
     byEnc &&
     byEnc.peerSigningPubKey &&
     byEnc.peerSigningPubKey !== packet.senderPubKey
   ) {
+    const flagged: ChatSummary = {
+      ...byEnc,
+      keyChangeWarning: {
+        newSigningPubKey: packet.senderPubKey,
+        newEncryptionPubKey: packet.senderEncryptionPubKey,
+        detectedAt: Date.now(),
+      },
+    };
+    useChatStore.setState((prev) => ({
+      chats: prev.chats.map((c) => (c.id === byEnc.id ? flagged : c)),
+    }));
+    void sqliteStore.saveChat(flagged).catch(() => {});
     useChatStore.getState().showToast({
       id: `key-mismatch-${byEnc.id}`,
       message: `Security key changed for ${byEnc.alias}. Verify their fingerprint before continuing.`,
@@ -785,6 +799,18 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
     return;
   }
   if (bySign && bySign.recipientPubKey !== packet.senderEncryptionPubKey) {
+    const flagged: ChatSummary = {
+      ...bySign,
+      keyChangeWarning: {
+        newSigningPubKey: packet.senderPubKey,
+        newEncryptionPubKey: packet.senderEncryptionPubKey,
+        detectedAt: Date.now(),
+      },
+    };
+    useChatStore.setState((prev) => ({
+      chats: prev.chats.map((c) => (c.id === bySign.id ? flagged : c)),
+    }));
+    void sqliteStore.saveChat(flagged).catch(() => {});
     useChatStore.getState().showToast({
       id: `key-mismatch-${bySign.id}`,
       message: `Security key changed for ${bySign.alias}. Verify their fingerprint before continuing.`,
@@ -1139,6 +1165,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
   syncPendingRequestsFromStorage: () => {
     const stored = readPendingRequestsFromStorage();
     set({ pendingRequests: stored });
+  },
+  confirmPeerKeyChange: async (chatId) => {
+    const chat = get().chats.find((c) => c.id === chatId);
+    if (!chat || !chat.keyChangeWarning) return;
+    const { newSigningPubKey, newEncryptionPubKey } = chat.keyChangeWarning;
+    const updated: ChatSummary = {
+      ...chat,
+      recipientPubKey: newEncryptionPubKey,
+      peerSigningPubKey: newSigningPubKey,
+      keyChangeWarning: undefined,
+    };
+    set((state) => ({
+      chats: state.chats.map((c) => (c.id === chatId ? updated : c)),
+    }));
+    await initVaultSqlite().catch(() => {});
+    await sqliteStore.saveChat(updated).catch(() => {});
+  },
+  setDraftText: (chatId, draft) => {
+    const chat = get().chats.find((c) => c.id === chatId);
+    if (!chat) return;
+    const nextDraft = draft.length > 0 ? draft : undefined;
+    if (chat.draftText === nextDraft) return;
+    const updated: ChatSummary = { ...chat, draftText: nextDraft };
+    set((state) => ({
+      chats: state.chats.map((c) => (c.id === chatId ? updated : c)),
+    }));
+    void sqliteStore.saveChat(updated).catch(() => {});
   },
   setRelayStatus: (status) =>
     set({ relayStatus: status, isRelayConnected: status === "connected" }),

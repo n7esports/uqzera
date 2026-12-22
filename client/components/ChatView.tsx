@@ -502,6 +502,32 @@ export function ChatView({
           </div>
         )}
 
+        {/* Explicit Security Key Changed Verification Gate */}
+        {chat.keyChangeWarning && (
+          <div
+            role="alert"
+            data-testid="security-key-changed-card"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--danger-bg)] px-4 py-2.5 text-xs text-[var(--text-primary)]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--danger)]" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">
+                Security Key Changed for {chat.alias}. Incoming messages from the new key are paused until you confirm.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="confirm-key-change-btn"
+                onClick={() => void useChatStore.getState().confirmPeerKeyChange(chat.id)}
+                className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-colors"
+              >
+                Confirm New Key
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Safety Number Change Alert Banner */}
         {safetyChanged && safetyNumberAlerts && (
           <div
