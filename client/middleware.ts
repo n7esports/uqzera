@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { jwtVerify } from "jose/jwt/verify";
 
 const CSS_VARS = `:root {
   --surface: #0f131c;
@@ -116,24 +115,6 @@ const STATIC_ERROR_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
 const HSTS_HEADER = "max-age=31536000; includeSubDomains";
-
-// Loose End 1 (F-02): verify the signed session cookie issued by /api/auth/signin.
-async function hasValidSession(request: NextRequest): Promise<boolean> {
-  const token = request.cookies.get("uqzera_session")?.value;
-  if (!token) return false;
-  const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 32) return false; // fail closed if misconfigured
-  try {
-    await jwtVerify(token, new TextEncoder().encode(secret), {
-      issuer: "uqzera",
-      audience: "uqzera-web",
-      algorithms: ["HS256"],
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function applyBaseSecurityHeaders(
   headers: Headers,

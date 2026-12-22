@@ -15,12 +15,15 @@ type Sodium = typeof import("libsodium-wrappers-sumo").default;
 let initialization: Promise<Sodium> | undefined;
 
 export function initCrypto(): Promise<Sodium> {
-  initialization ??= import("libsodium-wrappers-sumo").then(
-    async ({ default: sodium }) => {
+  initialization ??= import("libsodium-wrappers-sumo")
+    .then(async ({ default: sodium }) => {
       await sodium.ready;
       return sodium;
-    },
-  );
+    })
+    .catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
   return initialization;
 }
 

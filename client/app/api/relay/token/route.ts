@@ -14,9 +14,15 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "https://uqzera.vercel.app",
 ];
 
+const VERCEL_PREVIEW_ORIGIN_RE =
+  /^https:\/\/uqzera(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+
 function isAllowedOrigin(origin: string | null): boolean {
   if (!origin || origin === "null") return true; // allow missing/null Origin (mobile apps, some proxies)
   if (DEFAULT_ALLOWED_ORIGINS.includes(origin)) return true;
+  if (VERCEL_PREVIEW_ORIGIN_RE.test(origin)) return true;
+  const vercelUrl = process.env.VERCEL_URL?.trim();
+  if (vercelUrl && origin === `https://${vercelUrl}`) return true;
   const extra = (process.env.UQZERA_ALLOWED_ORIGINS ?? "")
     .split(",")
     .map((o) => o.trim())

@@ -56,10 +56,34 @@ describe("POST /api/relay/token", () => {
     vi.stubEnv("UQZERA_RELAY_TOKEN", RELAY_SECRET);
     vi.stubEnv("NODE_ENV", "production");
 
-    const res = await POST(makeRequest(undefined, nextIp(), "https://evil.com"));
-    expect(res.status).toBe(403);
-    expect(res.headers.get("Cache-Control")).toBe("no-store");
-    expect(await res.json()).toEqual({ error: "Origin not allowed" });
+    for (const badOrigin of [
+      "https://evil.com",
+      "https://evil.vercel.app",
+      "https://uqzera.evil.vercel.app",
+      "http://uqzera-git-testing-n7esports.vercel.app",
+    ]) {
+      const res = await POST(makeRequest(undefined, nextIp(), badOrigin));
+      expect(res.status).toBe(403);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(await res.json()).toEqual({ error: "Origin not allowed" });
+    }
+  });
+
+  it("allows Vercel preview deployment origins for this project", async () => {
+    vi.stubEnv("UQZERA_RELAY_TOKEN", RELAY_SECRET);
+    vi.stubEnv("NODE_ENV", "production");
+
+    for (const previewOrigin of [
+      "https://uqzera.vercel.app",
+      "https://uqzera-git-testing-n7esports.vercel.app",
+      "https://uqzera-abc123def-n7esports-projects.vercel.app",
+    ]) {
+      const res = await POST(makeRequest(undefined, nextIp(), previewOrigin));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      const { token } = (await res.json()) as { token: string; expiresAt: number };
+      expect(token).toMatch(/^v1\.\d+\.[0-9a-f]{32}\.[A-Za-z0-9_-]+$/);
+    }
   });
 
   it("allows missing/null Origin (mobile apps, proxies)", async () => {

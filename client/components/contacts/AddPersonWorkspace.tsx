@@ -132,7 +132,7 @@ export default function AddPersonWorkspace({
 
   useEffect(() => {
     if (!identity && !initError) {
-      void initializeVault();
+      void initializeVault().catch(() => {});
     }
   }, [identity, initError, initializeVault]);
 
@@ -420,7 +420,15 @@ export default function AddPersonWorkspace({
       try {
         await initializeVault();
         currentIdentity = useVaultStore.getState().identity;
+        if (!currentIdentity) {
+          await initializeVault();
+          currentIdentity = useVaultStore.getState().identity;
+        }
       } catch {
+        setFormError("Could not initialize local device keys. Please retry.");
+        return;
+      }
+      if (!currentIdentity) {
         setFormError("Could not initialize local device keys. Please retry.");
         return;
       }

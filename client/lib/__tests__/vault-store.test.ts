@@ -73,4 +73,27 @@ describe("device identity store", () => {
     expect(useVaultStore.getState().vaultKey).toBeNull();
     expect([...key].every((byte) => byte === 0)).toBe(true);
   });
+
+  it("recovers cleanly on fresh tab when localStorage contains a stale or corrupted wrapped key", async () => {
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase("cloak-vault-wrapper");
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+    const getItemSpy = vi.spyOn(window.localStorage, "getItem").mockReturnValue(
+      JSON.stringify({ version: 1, iv: "AAAAAAAAAAAAAAAA", ciphertext: "corrupted" }),
+    );
+    const removeItemSpy = vi.spyOn(window.localStorage, "removeItem");
+
+    try {
+      await useVaultStore.getState().initializeVault();
+      expect(useVaultStore.getState().isReady).toBe(true);
+      expect(useVaultStore.getState().initError).toBeNull();
+      expect(useVaultStore.getState().identity).not.toBeNull();
+      expect(removeItemSpy).toHaveBeenCalledWith("cloak.vault-key.v1");
+    } finally {
+      getItemSpy.mockRestore();
+      removeItemSpy.mockRestore();
+    }
+  });
 });

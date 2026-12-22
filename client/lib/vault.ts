@@ -222,7 +222,10 @@ function openWrapperDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(WRAPPER_KEY_DATABASE, 1);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(WRAPPER_KEY_STORE);
+      const db = request.result;
+      if (!db.objectStoreNames || !db.objectStoreNames.contains(WRAPPER_KEY_STORE)) {
+        db.createObjectStore(WRAPPER_KEY_STORE);
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () =>
@@ -268,26 +271,42 @@ function idbDeleteWrapperDatabase(): Promise<void> {
   });
 }
 
+let wrapperKeyInFlight: Promise<CryptoKey> | null = null;
+
 /**
  * Returns the non-extractable AES-GCM wrapping key, generating it once per
  * device. Non-extractable means even page JavaScript cannot export its raw
  * bytes — it can only encrypt/decrypt through the crypto boundary.
  */
 async function getOrCreateWrapperKey(): Promise<CryptoKey> {
-  const database = await openWrapperDatabase();
-  try {
-    const existing = await idbGet<CryptoKey>(database, WRAPPER_KEY_ID);
-    if (existing) return existing;
-    const key = await crypto.subtle.generateKey(
-      { name: "AES-GCM", length: 256 },
-      false, // NOT extractable — the key can never be read out of the crypto layer.
-      ["encrypt", "decrypt"],
+  if (typeof crypto === "undefined" || !crypto.subtle) {
+    throw new VaultStoragePermissionError(
+      "WebCrypto is unavailable in this browser context. Open UQZERA over HTTPS or localhost and try again.",
     );
-    await idbPut(database, WRAPPER_KEY_ID, key);
-    return key;
-  } finally {
-    database.close();
   }
+  if (wrapperKeyInFlight) return wrapperKeyInFlight;
+  const pending = (async () => {
+    const db = await openWrapperDatabase();
+    try {
+      const existing = await idbGet<CryptoKey>(db, WRAPPER_KEY_ID);
+      if (existing) return existing;
+      const key = await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false, // NOT extractable — the key can never be read out of the crypto layer.
+        ["encrypt", "decrypt"],
+      );
+      await idbPut(db, WRAPPER_KEY_ID, key);
+      return key;
+    } finally {
+      db.close();
+    }
+  })().finally(() => {
+    if (wrapperKeyInFlight === pending) {
+      wrapperKeyInFlight = null;
+    }
+  });
+  wrapperKeyInFlight = pending;
+  return pending;
 }
 
 export async function wrapVaultKey(key: Uint8Array): Promise<WrappedVaultKeyEnvelope> {
@@ -432,26 +451,80 @@ export async function readLocalVaultKey(): Promise<Uint8Array | null> {
   }
 }
 
-export async function getOrCreateLocalVaultKey(): Promise<Uint8Array> {
-  const existing = await readLocalVaultKey();
-  if (existing) return existing;
-  if (typeof window === "undefined") {
-    throw new Error("Vault key storage is unavailable in this environment.");
-  }
-  const sodium = await initCrypto();
-  const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
+let localVaultKeyInFlight: Promise<void> | null = null;
+
+async function hasPersistedIdentity(): Promise<boolean> {
   try {
-    const wrapped = await wrapVaultKey(key);
-    await writeWrappedVaultKeyToIdb(wrapped);
+    await database.open();
+    return Boolean(await database.vault.get("primary"));
+  } catch {
+    return false;
+  }
+}
+
+export async function getOrCreateLocalVaultKey(): Promise<Uint8Array> {
+  while (localVaultKeyInFlight) {
+    await localVaultKeyInFlight.catch(() => {});
+  }
+
+  let releaseLock!: () => void;
+  const lock = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  localVaultKeyInFlight = lock;
+
+  try {
+    let existing: Uint8Array | null = null;
     try {
-      window.localStorage.setItem(WRAPPED_VAULT_KEY_STORAGE, JSON.stringify(wrapped));
-    } catch {
-      // IndexedDB is the primary persistence layer; localStorage mirror is best-effort.
+      existing = await readLocalVaultKey();
+    } catch (error) {
+      if (error instanceof VaultCorruptionError && !(await hasPersistedIdentity())) {
+        // Fresh tab or partial write where no encrypted identity exists yet:
+        // safely clear the orphaned/corrupted wrapper entry and mint a new key.
+        try {
+          clearLocalVaultKey();
+        } catch {
+          // Best-effort cleanup of stale localStorage mirror.
+        }
+        try {
+          await idbDeleteWrapperDatabase();
+        } catch {
+          // Best-effort cleanup of stale wrapper IndexedDB store.
+        }
+        existing = null;
+      } else {
+        throw error;
+      }
     }
-    return key;
-  } catch (error) {
-    key.fill(0);
-    rethrowVaultStorageError(error);
+    if (existing) return existing;
+    if (typeof window === "undefined") {
+      throw new Error("Vault key storage is unavailable in this environment.");
+    }
+    const sodium = await initCrypto();
+    const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
+    try {
+      const wrapped = await wrapVaultKey(key);
+      await writeWrappedVaultKeyToIdb(wrapped);
+      try {
+        window.localStorage.setItem(WRAPPED_VAULT_KEY_STORAGE, JSON.stringify(wrapped));
+      } catch {
+        // IndexedDB is the primary persistence layer; localStorage mirror is best-effort.
+      }
+      return key;
+    } catch (error) {
+      key.fill(0);
+      try {
+        clearLocalVaultKey();
+      } catch {
+        // Ignore cleanup errors on failure path.
+      }
+      throw rethrowVaultStorageError(error);
+    }
+  } finally {
+    if (localVaultKeyInFlight === lock) {
+      localVaultKeyInFlight = null;
+    }
+    releaseLock();
   }
 }
 
@@ -564,6 +637,7 @@ export async function getOrCreateDeviceIdentity(
   if (typeof window === "undefined") {
     throw new Error("Device identity storage is unavailable during SSR.");
   }
+  await database.open();
   const existing = await database.vault.get("primary");
   if (existing) {
     return decryptIdentityWithVaultKey(existing, vaultKey);

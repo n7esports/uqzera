@@ -148,3 +148,33 @@ test("assertProductionStartupConfig fails closed in production without UQZERA_RE
   );
   assert.doesNotThrow(() => assertProductionStartupConfig({ NODE_ENV: "development" }));
 });
+
+test("isAllowedOrigin allows production and project Vercel previews while rejecting unrelated origins", async () => {
+  const { isAllowedOrigin } = await import("../src/index.js");
+  assert.equal(isAllowedOrigin("https://uqzera.vercel.app"), true);
+  assert.equal(isAllowedOrigin("https://uqzera-git-testing-n7esports.vercel.app"), true);
+  assert.equal(isAllowedOrigin("https://uqzera-abc123.vercel.app"), true);
+  assert.equal(isAllowedOrigin(undefined), true);
+  assert.equal(isAllowedOrigin(null), true);
+  assert.equal(isAllowedOrigin("null"), true);
+
+  assert.equal(isAllowedOrigin("https://evil.vercel.app"), false);
+  assert.equal(isAllowedOrigin("https://uqzera.evil.vercel.app"), false);
+  assert.equal(isAllowedOrigin("http://uqzera-git-testing-n7esports.vercel.app"), false);
+  assert.equal(isAllowedOrigin("https://attacker.example.com"), false);
+});
+
+test("processRelayRequest echoes request id on auth error responses", () => {
+  let response;
+  processRelayRequest(
+    { type: "publish", id: "pub-auth-err", authToken: "invalid" },
+    (res) => {
+      response = res;
+    },
+  );
+  assert.deepEqual(response, {
+    status: "error",
+    message: "Relay authentication failed",
+    id: "pub-auth-err",
+  });
+});
