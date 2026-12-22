@@ -2,6 +2,7 @@
 
 import React from "react";
 import { usePathname } from "next/navigation";
+import { motion } from "framer-motion";
 import {
   MessageCircle,
   UserPlus,
@@ -16,6 +17,12 @@ import { getInitials, useProfileStore } from "../../store/useProfileStore";
 import { useTheme } from "../providers/ThemeProvider";
 import { UqzeraShieldLogo } from "./UqzeraLogo";
 import { navigateWithLoader, useNavigationTransition } from "./NavigationTransitionProvider";
+import {
+  runWithViewTransition,
+  UQZ_EASE,
+  UQZ_SPRING_NAV,
+} from "../../lib/motion";
+import { DigitRoll } from "../motion/MotionPrimitives";
 
 type IconRailProps = {
   onOpenChats?: () => void;
@@ -48,6 +55,7 @@ export default function IconRail({
   const setActiveChat = useChatStore((s) => s.setActiveChat);
   const guideActive = useChatStore((s) => s.guideActive);
   const setGuideActive = useChatStore((s) => s.setGuideActive);
+  const relayStatus = useChatStore((s) => s.relayStatus);
   const totalUnread = useChatStore((s) =>
     s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
   );
@@ -68,9 +76,27 @@ export default function IconRail({
   const itemClass = (active: boolean) =>
     `relative flex h-10 w-10 items-center justify-center rounded-[10px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60 ${
       active
-        ? "border-[var(--rail-active-border)] bg-[var(--rail-active-bg)] text-[var(--rail-active)]"
+        ? "border-transparent text-[var(--rail-active)]"
         : "border-transparent text-[var(--rail-icon)] hover:bg-[var(--rail-hover)] hover:text-[var(--rail-icon-hover)]"
     }`;
+
+  const renderActiveLayers = (active: boolean) =>
+    active ? (
+      <>
+        <motion.span
+          layoutId="rail-active-pill"
+          aria-hidden="true"
+          transition={UQZ_SPRING_NAV}
+          className="pointer-events-none absolute inset-0 rounded-[10px] border border-[var(--rail-active-border)] bg-[var(--rail-active-bg)]"
+        />
+        <motion.span
+          layoutId="rail-active-bar"
+          aria-hidden="true"
+          transition={UQZ_SPRING_NAV}
+          className="pointer-events-none absolute -left-2 h-5 w-[2px] rounded-r-full bg-[var(--rail-active)]"
+        />
+      </>
+    ) : null;
 
   const handleChatsOrLogo = () => {
     setActiveChat(null);
@@ -129,140 +155,201 @@ export default function IconRail({
     navigateWithLoader("/settings?section=account");
   };
 
+  const handleThemeToggle = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    runWithViewTransition(toggleTheme, {
+      x: Math.round(rect.left + rect.width / 2),
+      y: Math.round(rect.top + rect.height / 2),
+    });
+  };
+
+  const relayDotClass =
+    relayStatus === "connected"
+      ? "bg-[#10B981]"
+      : relayStatus === "connecting"
+        ? "bg-[#F59E0B] animate-pulse"
+        : "bg-[#EF4444]";
+
   return (
     <aside
       aria-label="Primary navigation"
-      className={`z-20 flex w-16 shrink-0 flex-col items-center justify-between border-r border-[var(--rail-border)] bg-[var(--rail)] pb-3.5 transition-colors duration-150 ${className || ""}`}
+      className={`z-20 flex w-16 shrink-0 flex-col items-center justify-between border-r border-[var(--rail-border)] bg-[var(--rail)] pb-[calc(0.875rem+env(safe-area-inset-bottom))] transition-colors duration-150 ${className || ""}`}
     >
       <div className="flex w-full flex-col items-center gap-2">
         <div className="flex h-14 w-full items-center justify-center border-b border-[var(--rail-border)]">
-          <button
+          <motion.button
             type="button"
             data-testid="rail-logo"
+            whileTap={{ scale: 0.92 }}
             onClick={handleChatsOrLogo}
             className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--rail-active-border)] bg-[var(--rail-active-bg)] transition-colors hover:bg-[var(--rail-active-bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60"
             aria-label="UQZERA Home"
+            title="UQZERA Home"
           >
             <UqzeraShieldLogo size={20} />
-          </button>
+          </motion.button>
         </div>
 
         <nav className="mt-1 flex w-full flex-col items-center gap-1.5 px-2">
-          <button
+          <motion.button
             type="button"
             data-testid="rail-chats"
+            whileTap={{ scale: 0.9 }}
             aria-label={totalUnread > 0 ? `Chats (${totalUnread} unread)` : "Chats"}
+            title="Chats (Alt+1)"
             aria-current={chatsActive ? "page" : undefined}
             onClick={handleChatsOrLogo}
             className={itemClass(chatsActive)}
           >
-            {chatsActive && (
-              <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
-            )}
-            <MessageCircle className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            {renderActiveLayers(chatsActive)}
+            <motion.span
+              className="relative z-10 inline-flex"
+              animate={
+                chatsActive
+                  ? { scale: [0.9, 1.08, 1], rotate: [-5, 0] }
+                  : { scale: 1, rotate: 0 }
+              }
+              transition={{ duration: 0.24, ease: UQZ_EASE }}
+            >
+              <MessageCircle className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            </motion.span>
             {totalUnread > 0 && (
               <span
                 data-testid="rail-unread-badge"
-                className="absolute -right-0.5 -top-0.5 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E] tabular-nums"
+                className="absolute -right-0.5 -top-0.5 z-20 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E]"
               >
-                {totalUnread > 99 ? "99+" : totalUnread}
+                <DigitRoll value={totalUnread} />
               </span>
             )}
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
             data-testid="rail-add-person"
+            whileTap={{ scale: 0.9 }}
             aria-label={
               pendingRequestCount > 0
                 ? `Add person (${pendingRequestCount} pending requests)`
                 : "Add person"
             }
+            title="Contacts & QR (Alt+2)"
             aria-current={addPersonActive ? "page" : undefined}
             onClick={handleAddPerson}
             className={itemClass(addPersonActive)}
           >
-            {addPersonActive && (
-              <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
-            )}
-            <UserPlus className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            {renderActiveLayers(addPersonActive)}
+            <motion.span
+              className="relative z-10 inline-flex"
+              animate={addPersonActive ? { scale: [0.9, 1.06, 1] } : { scale: 1 }}
+              transition={{ duration: 0.2, ease: UQZ_EASE }}
+            >
+              <UserPlus className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            </motion.span>
             {pendingRequestCount > 0 && (
               <span
                 data-testid="rail-requests-badge"
-                className="absolute -right-0.5 -top-0.5 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E] tabular-nums"
+                className="absolute -right-0.5 -top-0.5 z-20 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E]"
               >
-                {pendingRequestCount > 99 ? "99+" : pendingRequestCount}
+                <DigitRoll value={pendingRequestCount} />
               </span>
             )}
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
             data-testid="rail-notes"
+            whileTap={{ scale: 0.9 }}
             aria-label="Private notes"
+            title="Private Notes (Alt+3)"
             aria-current={notesActive ? "page" : undefined}
             onClick={handleNotes}
             className={itemClass(notesActive)}
           >
-            {notesActive && (
-              <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
-            )}
-            <FileText className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
-          </button>
+            {renderActiveLayers(notesActive)}
+            <motion.span
+              className="relative z-10 inline-flex"
+              animate={notesActive ? { y: [-2, 0] } : { y: 0 }}
+              transition={{ duration: 0.2, ease: UQZ_EASE }}
+            >
+              <FileText className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            </motion.span>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
             data-testid="rail-guide"
+            whileTap={{ scale: 0.9 }}
             aria-label="Guide"
+            title="Guide (Alt+4)"
             aria-current={guideTabActive ? "page" : undefined}
             onClick={handleGuide}
             className={itemClass(guideTabActive)}
           >
-            {guideTabActive && (
-              <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
-            )}
-            <BookOpen className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
-          </button>
+            {renderActiveLayers(guideTabActive)}
+            <motion.span
+              className="relative z-10 inline-flex"
+              animate={guideTabActive ? { scaleX: [0.85, 1.05, 1] } : { scaleX: 1 }}
+              transition={{ duration: 0.22, ease: UQZ_EASE }}
+            >
+              <BookOpen className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            </motion.span>
+          </motion.button>
         </nav>
       </div>
 
       <div className="relative flex w-full flex-col items-center gap-2 px-2">
         <div className="mb-1 h-[1px] w-6 bg-[var(--rail-border)]" />
 
-        <button
+        <motion.button
           type="button"
           data-testid="rail-theme"
+          whileTap={{ scale: 0.9 }}
           aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
           title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-          onClick={toggleTheme}
+          onClick={handleThemeToggle}
           className={itemClass(false)}
         >
-          {theme === "light" ? (
-            <Moon className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
-          ) : (
-            <Sun className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
-          )}
-        </button>
+          <motion.span
+            key={theme}
+            initial={{ rotate: -180, scale: 0.85, opacity: 0.5 }}
+            animate={{ rotate: 0, scale: 1, opacity: 1 }}
+            transition={{ duration: 0.24, ease: UQZ_EASE }}
+            className="inline-flex"
+          >
+            {theme === "light" ? (
+              <Moon className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            ) : (
+              <Sun className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            )}
+          </motion.span>
+        </motion.button>
 
-        <button
+        <motion.button
           type="button"
           data-testid="rail-settings"
+          whileTap={{ scale: 0.9 }}
           aria-label="Settings"
+          title="Settings (Alt+5)"
           aria-current={settingsActive ? "page" : undefined}
           onClick={handleSettingsClick}
           className={itemClass(settingsActive)}
         >
-          {settingsActive && (
-            <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
-          )}
-          <Settings className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
-        </button>
+          {renderActiveLayers(settingsActive)}
+          <motion.span
+            className="relative z-10 inline-flex"
+            animate={{ rotate: settingsActive ? 90 : 0 }}
+            transition={{ duration: 0.26, ease: UQZ_EASE }}
+          >
+            <Settings className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+          </motion.span>
+        </motion.button>
 
-        <button
+        <motion.button
           type="button"
           data-testid="rail-avatar"
+          whileTap={{ scale: 0.92 }}
           aria-label="Account settings"
-          title="Account settings"
+          title={`Account settings (Relay: ${relayStatus})`}
           onClick={handleAccountClick}
           className="relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-[var(--rail-border)] bg-[var(--rail-avatar-bg)] text-[12px] font-semibold text-[var(--rail-icon-hover)] transition-colors hover:border-[var(--rail-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rail-active)]/60"
         >
@@ -276,8 +363,11 @@ export default function IconRail({
           ) : (
             avatarInitials
           )}
-          <span className="absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full bg-[var(--rail-active)] ring-2 ring-[var(--rail)]" />
-        </button>
+          <span
+            data-testid="rail-relay-dot"
+            className={`absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--rail)] ${relayDotClass}`}
+          />
+        </motion.button>
       </div>
     </aside>
   );
