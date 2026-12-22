@@ -48,9 +48,32 @@ export interface AeadMetadata {
   timestamp: number;
 }
 
-function buildAeadAdditionalData(meta: AeadMetadata): Uint8Array {
+function toSodiumBytes(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  input: Uint8Array,
+): Uint8Array {
+  const out = sodium.randombytes_buf(input.byteLength);
+  out.set(input);
+  return out;
+}
+
+function safeZero(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  buf: Uint8Array,
+): void {
+  try {
+    sodium.memzero(buf);
+  } catch {
+    buf.fill(0);
+  }
+}
+
+function buildAeadAdditionalData(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  meta: AeadMetadata,
+): Uint8Array {
   const canonical = `${meta.protocolVersion}|${meta.senderPubKey}|${meta.recipientPubKey}|${meta.messageId}|${meta.timestamp}`;
-  return new TextEncoder().encode(canonical);
+  return toSodiumBytes(sodium, new TextEncoder().encode(canonical));
 }
 
 /**
@@ -66,19 +89,24 @@ export async function encryptAeadV2(
   const nonce = sodium.randombytes_buf(
     sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES,
   );
-  const aad = buildAeadAdditionalData(meta);
+  const aad = buildAeadAdditionalData(sodium, meta);
   const padded = padPayloadToBucket(plaintext);
+  const paddedSodium = toSodiumBytes(sodium, padded);
+  const keySodium = toSodiumBytes(sodium, key);
   try {
     const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-      padded,
+      paddedSodium,
       aad,
       null,
       nonce,
-      key,
+      keySodium,
     );
     return { nonce, ciphertext };
   } finally {
-    sodium.memzero(padded);
+    safeZero(sodium, padded);
+    safeZero(sodium, paddedSodium);
+    safeZero(sodium, keySodium);
+    safeZero(sodium, aad);
   }
 }
 
@@ -89,18 +117,26 @@ export async function decryptAeadV2(
   meta: AeadMetadata,
 ): Promise<Uint8Array> {
   const sodium = await initCrypto();
-  const aad = buildAeadAdditionalData(meta);
-  const padded = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-    null,
-    ciphertext,
-    aad,
-    nonce,
-    key,
-  );
+  const aad = buildAeadAdditionalData(sodium, meta);
+  const ctSodium = toSodiumBytes(sodium, ciphertext);
+  const nonceSodium = toSodiumBytes(sodium, nonce);
+  const keySodium = toSodiumBytes(sodium, key);
   try {
-    return unpadPayloadFromBucket(padded);
+    const padded = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      null,
+      ctSodium,
+      aad,
+      nonceSodium,
+      keySodium,
+    );
+    try {
+      return unpadPayloadFromBucket(padded);
+    } finally {
+      safeZero(sodium, padded);
+    }
   } finally {
-    sodium.memzero(padded);
+    safeZero(sodium, keySodium);
+    safeZero(sodium, aad);
   }
 }
 
@@ -114,14 +150,14 @@ export async function signWithDomain(
   signingPrivateKey: Uint8Array,
 ): Promise<Uint8Array> {
   const sodium = await initCrypto();
-  const prefix = new TextEncoder().encode(`${domain}:`);
+  const prefix = sodium.from_string(`${domain}:`);
   const framed = new Uint8Array(prefix.byteLength + payload.byteLength);
   framed.set(prefix, 0);
   framed.set(payload, prefix.byteLength);
   try {
     return sodium.crypto_sign_detached(framed, signingPrivateKey);
   } finally {
-    sodium.memzero(framed);
+    safeZero(sodium, framed);
   }
 }
 
@@ -132,7 +168,7 @@ export async function verifyWithDomain(
   signingPublicKey: Uint8Array,
 ): Promise<boolean> {
   const sodium = await initCrypto();
-  const prefix = new TextEncoder().encode(`${domain}:`);
+  const prefix = sodium.from_string(`${domain}:`);
   const framed = new Uint8Array(prefix.byteLength + payload.byteLength);
   framed.set(prefix, 0);
   framed.set(payload, prefix.byteLength);
@@ -141,7 +177,7 @@ export async function verifyWithDomain(
   } catch {
     return false;
   } finally {
-    sodium.memzero(framed);
+    safeZero(sodium, framed);
   }
 }
 

@@ -80,8 +80,13 @@ export async function encryptBackupPayload(
     sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE,
     sodium.crypto_pwhash_ALG_ARGON2ID13,
   );
-  const aad = new TextEncoder().encode("uqzera-backup-enc-v2");
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+  const toSodiumBytes = (src: Uint8Array): Uint8Array => {
+    const out = sodium.randombytes_buf(src.byteLength);
+    out.set(src);
+    return out;
+  };
+  const aad = toSodiumBytes(new TextEncoder().encode("uqzera-backup-enc-v2"));
+  const plaintext = toSodiumBytes(new TextEncoder().encode(JSON.stringify(payload)));
   try {
     const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
       plaintext,
@@ -98,8 +103,9 @@ export async function encryptBackupPayload(
       ciphertext: toBase64(ciphertext),
     };
   } finally {
-    sodium.memzero(key);
-    sodium.memzero(plaintext);
+    try { sodium.memzero(key); } catch { key.fill(0); }
+    try { sodium.memzero(plaintext); } catch { plaintext.fill(0); }
+    try { sodium.memzero(aad); } catch { aad.fill(0); }
   }
 }
 
@@ -117,9 +123,14 @@ export async function decryptBackupPayload<T = unknown>(
 
   if (envelope.format === "uqzera-backup-enc-v2") {
     const sodium = await initCrypto();
-    const salt = fromBase64(envelope.salt);
-    const nonce = fromBase64(envelope.nonce);
-    const ciphertext = fromBase64(envelope.ciphertext);
+    const toSodiumBytes = (src: Uint8Array): Uint8Array => {
+      const out = sodium.randombytes_buf(src.byteLength);
+      out.set(src);
+      return out;
+    };
+    const salt = toSodiumBytes(fromBase64(envelope.salt));
+    const nonce = toSodiumBytes(fromBase64(envelope.nonce));
+    const ciphertext = toSodiumBytes(fromBase64(envelope.ciphertext));
     const key = sodium.crypto_pwhash(
       sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES,
       passphrase,
@@ -128,7 +139,7 @@ export async function decryptBackupPayload<T = unknown>(
       sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE,
       sodium.crypto_pwhash_ALG_ARGON2ID13,
     );
-    const aad = new TextEncoder().encode("uqzera-backup-enc-v2");
+    const aad = toSodiumBytes(new TextEncoder().encode("uqzera-backup-enc-v2"));
     try {
       const decrypted = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
         null,
@@ -141,10 +152,11 @@ export async function decryptBackupPayload<T = unknown>(
         const parsed = JSON.parse(new TextDecoder().decode(decrypted));
         return validateAndSanitizeBackupImport(parsed) as T;
       } finally {
-        sodium.memzero(decrypted);
+        try { sodium.memzero(decrypted); } catch { decrypted.fill(0); }
       }
     } finally {
-      sodium.memzero(key);
+      try { sodium.memzero(key); } catch { key.fill(0); }
+      try { sodium.memzero(aad); } catch { aad.fill(0); }
     }
   }
 

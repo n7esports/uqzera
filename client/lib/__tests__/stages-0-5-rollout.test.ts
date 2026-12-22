@@ -86,7 +86,7 @@ describe("Stage 4: Encrypted .uqz.enc backup round-trip", () => {
   it("encrypts and decrypts backup payloads and rejects wrong passphrases", async () => {
     const sample = { version: 1, chats: [{ id: "c1", alias: "Alice" }], settings: { readReceipts: true } };
     const env = await encryptBackupPayload(sample, "correct-horse-battery");
-    expect(env.format).toBe("uqzera-backup-enc-v1");
+    expect(env.format).toBe("uqzera-backup-enc-v2");
     expect(env.ciphertext).not.toContain("Alice");
 
     const restored = await decryptBackupPayload<typeof sample>(env, "correct-horse-battery");
