@@ -128,12 +128,13 @@ export default function AddPersonWorkspace({
   const showToast = useChatStore((s) => s.showToast);
   const identity = useVaultStore((s) => s.identity);
   const initializeVault = useVaultStore((s) => s.initializeVault);
+  const initError = useVaultStore((s) => s.initError);
 
   useEffect(() => {
-    if (!identity) {
-      void initializeVault().catch(() => {});
+    if (!identity && !initError) {
+      void initializeVault();
     }
-  }, [identity, initializeVault]);
+  }, [identity, initError, initializeVault]);
 
   const myShareId = useMemo(() => buildShareId(identity), [identity]);
 
@@ -1112,6 +1113,20 @@ export default function AddPersonWorkspace({
                     </button>
                   </div>
                 </>
+              ) : initError ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-6 text-sm text-[var(--text-secondary)]">
+                  <AlertCircle className="h-4 w-4 animate-[pulse_2s_infinite] text-[var(--danger)]" />
+                  <span className="text-[var(--danger)]">{initError}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void initializeVault();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-subtle)] px-3 py-1 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--border)]"
+                  >
+                    Retry
+                  </button>
+                </div>
               ) : (
                 <div className="flex items-center justify-center gap-2 py-6 text-sm text-[var(--text-secondary)]">
                   <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" aria-hidden="true" />
