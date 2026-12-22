@@ -1,8 +1,9 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { BookOpen, FileText, MessageCircle, Settings, UserPlus } from "lucide-react";
 import { useChatStore } from "@/store/useChatStore";
+import { navigateWithLoader, useNavigationTransition } from "./NavigationTransitionProvider";
 
 export interface MobileBottomBarProps {
   onChatsClick?: () => void;
@@ -25,8 +26,8 @@ export default function MobileBottomBar({
   guideActive: guideActiveProp,
   hidden = false,
 }: MobileBottomBarProps) {
-  const router = useRouter();
   const pathname = usePathname();
+  const { startLoader } = useNavigationTransition();
   const storeGuideActive = useChatStore((state) => state.guideActive);
   const setActiveChat = useChatStore((state) => state.setActiveChat);
   const setGuideActive = useChatStore((state) => state.setGuideActive);
@@ -46,10 +47,11 @@ export default function MobileBottomBar({
     setActiveChat(null);
     setGuideActive(false);
     if (onChatsRoute) {
+      if (addPersonActive || guideActive) startLoader("/chats");
       onChatsClick?.();
       return;
     }
-    router.push("/chats");
+    navigateWithLoader("/chats");
   };
 
   const handleNotes = () => {
@@ -58,32 +60,35 @@ export default function MobileBottomBar({
       onNotesClick?.();
       return;
     }
-    router.push("/notes");
+    navigateWithLoader("/notes");
   };
 
   const handleAdd = () => {
     setGuideActive(false);
     if (onChatsRoute && onAddContact) {
+      if (!addPersonActive) startLoader("/chats?view=add-person");
       onAddContact();
       return;
     }
-    router.push("/chats?view=add-person");
+    navigateWithLoader("/chats?view=add-person");
   };
 
   const handleGuide = () => {
     if (onChatsRoute && onOpenGuide) {
+      if (!guideActive) startLoader("/chats?view=guide");
       onOpenGuide();
       return;
     }
-    router.push("/chats?view=guide");
+    navigateWithLoader("/chats?view=guide");
   };
 
   const handleSettings = () => {
     if (onOpenSettings) {
+      startLoader("/settings");
       onOpenSettings();
       return;
     }
-    router.push("/settings");
+    navigateWithLoader("/settings");
   };
 
   const tabClass = (active: boolean) =>

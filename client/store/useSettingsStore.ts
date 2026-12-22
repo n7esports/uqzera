@@ -232,7 +232,7 @@ export const useSettingsStore = create<SettingsState>()(
         }),
       canvasTexture: "solid",
       setCanvasTexture: (canvasTexture) => set({ canvasTexture }),
-      wallpaperOpacity: 0.06,
+      wallpaperOpacity: 0.085,
       setWallpaperOpacity: (wallpaperOpacity) =>
         set({ wallpaperOpacity: Math.min(0.12, Math.max(0.02, wallpaperOpacity)) }),
       messageDensity: "default",

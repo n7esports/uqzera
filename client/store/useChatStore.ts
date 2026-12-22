@@ -500,6 +500,11 @@ async function emitReceiptForMessage(
   status: "delivered" | "read",
 ): Promise<void> {
   if (isSandboxChat(chat) || chat.kind !== "direct") return;
+  // Presence-oracle guard: never leak delivery/read timing to blocked or unaccepted peers.
+  const fullChat = useChatStore.getState().chats.find((c) => c.id === chat.id);
+  if (fullChat?.blocked || fullChat?.requestStatus === "pending") {
+    return;
+  }
   // Default readReceipts strictly to true if undefined in persisted settings.
   if (status === "read" && useSettingsStore.getState().readReceipts === false) {
     return;
@@ -967,11 +972,10 @@ function startTransportIfReady(): void {
         }
       },
       onError: (error) => {
-        useChatStore.setState({
-          relayStatus: "error",
-          isRelayConnected: false,
+        useChatStore.setState((state) => ({
+          relayStatus: state.isRelayConnected ? state.relayStatus : "error",
           transportError: error.message,
-        });
+        }));
       },
     },
     identity.signingPrivateKey,

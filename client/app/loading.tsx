@@ -1,81 +1,43 @@
-// client/app/loading.tsx
-
-import { Lock } from "lucide-react";
-
-export const metaMetadata = {
-  title: "Loading - UQZERA",
-};
-
 export default function Loading() {
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center"
-      style={{ backgroundColor: "var(--color-bg-primary, #0A0D14)" }}
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       role="status"
       aria-live="polite"
       aria-label="Loading UQZERA"
     >
-      {/* Brand mark / lock icon with pulsing emerald ring */}
-      <div className="relative mb-6 h-20 w-20">
-        <div
-          className="flex h-full w-full items-center justify-center rounded-2xl border"
-          style={{
-            backgroundColor: "#121824",
-            borderColor: "rgba(255, 255, 255, 0.08)",
-          }}
+      <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-panel)]">
+        <svg
+          width="30"
+          height="30"
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
         >
-          <Lock className="h-8 w-8 text-[#10B981]" strokeWidth={1.8} aria-hidden="true" />
-        </div>
-
-        {/* Expanding emerald ring */}
-        <span
-          className="pointer-events-none absolute inset-0 rounded-2xl border animate-ping"
-          style={{
-            borderColor: "rgba(16, 185, 129, 0.4)",
-            animationDuration: "1.6s",
-          }}
-        />
+          <path
+            d="M12 3L19.5 6V12C19.5 16.6 16.3 20.1 12 21.5C7.7 20.1 4.5 16.6 4.5 12V6L12 3Z"
+            stroke="var(--accent)"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="12" cy="10.8" r="1.8" stroke="var(--accent)" strokeWidth="1.6" />
+          <path
+            d="M12 12.6V15.5"
+            stroke="var(--accent)"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
       </div>
 
-      {/* Label */}
-      <p
-        className="mb-1 font-medium tracking-tight"
-        style={{
-          color: "var(--color-text-primary, #E5E7EB)",
-          fontFamily: "var(--font-inter, Inter, sans-serif)",
-        }}
-      >
+      <p className="text-sm font-medium tracking-tight text-[var(--text-primary)]">
         Establishing secure channel
       </p>
-
-      <p
-        className="text-xs tracking-wider uppercase"
-        style={{
-          color: "var(--color-text-secondary, #6B7280)",
-          fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-          letterSpacing: "0.08em",
-        }}
-      >
+      <p className="mt-1 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--text-secondary)]">
         End-to-end encrypted
       </p>
-
-      {/* Sequential emerald dots */}
-      <div className="mt-5 flex items-center gap-1.5">
-        {[0, 150, 300].map((delay) => (
-          <span
-            key={delay}
-            className="h-1.5 w-1.5 rounded-full animate-pulse"
-            style={{
-              backgroundColor: "var(--color-accent, #10B981)",
-              animationDelay: `${delay}ms`,
-              animationDuration: "1.2s",
-            }}
-          />
-        ))}
-      </div>
-
-      {/* Screen-reader fallback */}
-      <span className="sr-only">Loading…</span>
+      <span className="sr-only">Loading</span>
     </div>
   );
 }

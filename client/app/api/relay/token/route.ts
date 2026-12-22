@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { checkRateLimit } from "@/lib/rateLimit";
 
-const TOKEN_TTL_MS = 5 * 60 * 1000;
+const TOKEN_TTL_MS = 60 * 1000;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "http://localhost:3000",

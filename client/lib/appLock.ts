@@ -136,3 +136,71 @@ export function loadAppLockRecord(): AppLockRecord | null {
     return null;
   }
 }
+
+export interface AppLockThrottleState {
+  failedAttempts: number;
+  lockedUntilMs: number;
+}
+
+const APP_LOCK_THROTTLE_KEY = "uqzera.app-lock-throttle.v1";
+const LOCKOUT_AFTER_ATTEMPTS = 5;
+
+export function getAppLockThrottleState(): AppLockThrottleState {
+  if (typeof window === "undefined") return { failedAttempts: 0, lockedUntilMs: 0 };
+  try {
+    const raw = window.localStorage.getItem(APP_LOCK_THROTTLE_KEY);
+    if (!raw) return { failedAttempts: 0, lockedUntilMs: 0 };
+    const parsed = JSON.parse(raw) as Partial<AppLockThrottleState>;
+    return {
+      failedAttempts: Number(parsed.failedAttempts) || 0,
+      lockedUntilMs: Number(parsed.lockedUntilMs) || 0,
+    };
+  } catch {
+    return { failedAttempts: 0, lockedUntilMs: 0 };
+  }
+}
+
+export function checkAppLockThrottle(now = Date.now()): {
+  locked: boolean;
+  retryAfterMs: number;
+  failedAttempts: number;
+} {
+  const st = getAppLockThrottleState();
+  if (st.lockedUntilMs > now) {
+    return {
+      locked: true,
+      retryAfterMs: st.lockedUntilMs - now,
+      failedAttempts: st.failedAttempts,
+    };
+  }
+  return { locked: false, retryAfterMs: 0, failedAttempts: st.failedAttempts };
+}
+
+export function recordFailedAppLockAttempt(now = Date.now()): AppLockThrottleState {
+  const st = getAppLockThrottleState();
+  const nextAttempts = st.failedAttempts + 1;
+  let lockedUntilMs = st.lockedUntilMs;
+  if (nextAttempts >= LOCKOUT_AFTER_ATTEMPTS) {
+    const exponent = Math.min(6, nextAttempts - LOCKOUT_AFTER_ATTEMPTS);
+    const delayMs = 30_000 * Math.pow(2, exponent);
+    lockedUntilMs = now + delayMs;
+  }
+  const next: AppLockThrottleState = { failedAttempts: nextAttempts, lockedUntilMs };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(APP_LOCK_THROTTLE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+  return next;
+}
+
+export function resetAppLockThrottle(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(APP_LOCK_THROTTLE_KEY);
+  } catch {
+    // ignore
+  }
+}

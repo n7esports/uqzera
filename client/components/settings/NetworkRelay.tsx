@@ -303,7 +303,7 @@ export default function NetworkRelay() {
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--text-secondary)] pt-2 border-t border-[var(--border)]">
           <span>WebCrypto: {typeof crypto !== "undefined" && Boolean(crypto.subtle) ? "OK" : "Unavailable"}</span>
-          <span>SW Cache: UQZERA-shell-v2</span>
+          <span>SW Cache: UQZERA-shell-v3</span>
           <span>Last Drop: {receiptDiagnostics.lastDropReason || "none"}</span>
         </div>
       </section>

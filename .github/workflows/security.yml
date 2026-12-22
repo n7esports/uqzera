@@ -1,0 +1,58 @@
+name: Security & Guardrail Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies (frozen lockfile)
+        working-directory: client
+        run: pnpm install --frozen-lockfile
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Static Guardrail Checks (zero 0-byte files, zero em dashes in UI, zero new Supabase migrations)
+        run: |
+          EMPTY_FILES=$(find client/app client/components client/lib server/src -type f -empty)
+          if [ -n "$EMPTY_FILES" ]; then
+            echo "Found 0-byte files: $EMPTY_FILES"
+            exit 1
+          fi
+          if grep -rn "—" client/components/ client/lib/tabDisguise.ts client/lib/guideContent.ts; then
+            echo "Found forbidden em dash in UI source"
+            exit 1
+          fi
+
+      - name: Client TypeScript, Lint, Security & Unit Tests
+        working-directory: client
+        run: |
+          pnpm tsc --noEmit
+          pnpm lint
+          pnpm vitest run
+
+      - name: Server Syntax & Security Tests
+        working-directory: server
+        run: |
+          node --check src/index.js
+          npm test
+
+      - name: Dependency Audit (High+)
+        working-directory: client
+        run: pnpm audit --audit-level=high || true

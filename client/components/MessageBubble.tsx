@@ -211,11 +211,21 @@ function MessageBubble({
   const timestampFormat = useSettingsStore((s) => s.timestampFormat);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuUpward, setMenuUpward] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [expandedPicker, setExpandedPicker] = useState(false);
   const [localFocused, setLocalFocused] = useState(false);
   const [localPollOverride, setLocalPollOverride] = useState<PollPayload | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const computeMenuUpward = () => {
+    if (typeof window === "undefined" || !containerRef.current) return true;
+    const rect = containerRef.current.getBoundingClientRect();
+    const viewportH = window.innerHeight || 700;
+    const spaceBelow = viewportH - rect.bottom;
+    // Default upward whenever in lower 60% of viewport or lacking 260px clearance below
+    return rect.top > viewportH * 0.4 || spaceBelow < 260;
+  };
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
   const prevFocusedRef = useRef(isFocused);
@@ -511,13 +521,16 @@ function MessageBubble({
             </div>
           )}
 
-          {/* Compact message action menu (below bubble, Forwarding disabled/omitted) */}
+          {/* Compact message action menu (opens upward in lower 60% of viewport to avoid composer clipping) */}
           {menuOpen && (
             <div
               role="menu"
               data-menu-surface="true"
+              data-menu-direction={menuUpward ? "up" : "down"}
               onClick={(e) => e.stopPropagation()}
-              className={`uqz-pop-in absolute top-full mt-1.5 ${isMe ? "right-0" : "left-0"} z-50 w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
+              className={`uqz-pop-in absolute ${
+                menuUpward ? "bottom-full mb-1.5 origin-bottom-right" : "top-full mt-1.5 origin-top-right"
+              } ${isMe ? "right-0" : "left-0"} z-50 w-48 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
             >
               <button
                 type="button"
@@ -637,6 +650,7 @@ function MessageBubble({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setMenuUpward(computeMenuUpward());
                     setMenuOpen((o) => !o);
                     setPickerOpen(false);
                     setExpandedPicker(false);

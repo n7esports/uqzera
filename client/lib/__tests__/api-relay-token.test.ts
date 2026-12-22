@@ -119,8 +119,8 @@ describe("POST /api/relay/token", () => {
     const [version, expStr, nonce, sig] = token.split(".");
     expect(version).toBe("v1");
     expect(Number(expStr)).toBe(expiresAt);
-    expect(expiresAt).toBeGreaterThanOrEqual(before + 5 * 60 * 1000);
-    expect(expiresAt).toBeLessThanOrEqual(after + 5 * 60 * 1000);
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 60 * 1000);
+    expect(expiresAt).toBeLessThanOrEqual(after + 60 * 1000);
 
     const expectedSig = createHmac("sha256", RELAY_SECRET)
       .update(`v1.${expStr}.${nonce}`)
@@ -148,8 +148,8 @@ describe("POST /api/relay/token", () => {
     const [version, expStr, nonce, sig] = token.split(".");
     expect(version).toBe("v1");
     expect(Number(expStr)).toBe(expiresAt);
-    expect(expiresAt).toBeGreaterThanOrEqual(before + 5 * 60 * 1000);
-    expect(expiresAt).toBeLessThanOrEqual(after + 5 * 60 * 1000);
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 60 * 1000);
+    expect(expiresAt).toBeLessThanOrEqual(after + 60 * 1000);
 
     const expectedSig = createHmac("sha256", RELAY_SECRET)
       .update(`v1.${expStr}.${nonce}`)

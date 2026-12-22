@@ -13,7 +13,7 @@ export function OverlayProvider({ children }: { children: React.ReactNode }) {
       {children}
 
       {/* Toast Host */}
-      <div className="pointer-events-none fixed bottom-6 right-6 z-[100] flex w-full max-w-sm flex-col gap-3">
+      <div className="pointer-events-none fixed left-4 right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:left-auto md:bottom-6 md:right-6 z-[100] flex md:w-full md:max-w-sm flex-col gap-3">
         {toasts.map((toast) => (
           <Toast
             key={toast.id}

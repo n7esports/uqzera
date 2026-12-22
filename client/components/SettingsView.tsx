@@ -195,7 +195,7 @@ export function SettingsView({
             </button>
           )}
           <div className="min-w-0">
-            <h1 className="truncate text-xl font-semibold text-[var(--text-primary)]">
+            <h1 className="text-lg sm:text-xl font-semibold leading-snug text-[var(--text-primary)]">
               {meta.title}
             </h1>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
@@ -205,7 +205,7 @@ export function SettingsView({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {section !== "account" && onSelectSection && (
+          {section !== "account" && onSelectSection && !onBack && (
             <button
               type="button"
               data-testid="settings-header-qr"
@@ -217,7 +217,7 @@ export function SettingsView({
               <QrCode className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
-          {onClose && (
+          {onClose && !onBack && (
             <button
               type="button"
               onClick={onClose}
