@@ -45,7 +45,7 @@ describe("Emerald BoxQRCode", () => {
 
     // Obsidian dark theme token values with crisp mint-white modules.
     expect(html).toContain("--qr-fg:#E6FFF6");
-    expect(html).toContain("--qr-bg:#080C14");
+    expect(html).toContain("--qr-bg:#08090C");
     expect(html).toContain("</svg>");
 
     // High-contrast mode switches inner mat to dark-on-white.
@@ -56,7 +56,7 @@ describe("Emerald BoxQRCode", () => {
         highContrast: true,
       }),
     );
-    expect(hcHtml).toContain("--qr-fg:#080C14");
+    expect(hcHtml).toContain("--qr-fg:#08090C");
     expect(hcHtml).toContain("--qr-bg:#FFFFFF");
   });
 
@@ -84,7 +84,7 @@ describe("Emerald BoxQRCode", () => {
     expect(box?.getAttribute("data-qr-ec")).toBe("H");
     expect(box?.getAttribute("data-qr-theme")).toBe("light");
     expect(container.querySelector('[data-testid="qr-center-key"]')).not.toBeNull();
-    expect(box?.getAttribute("style")).toContain("--qr-fg: #080C14");
+    expect(box?.getAttribute("style")).toContain("--qr-fg: #08090C");
     expect(box?.getAttribute("style")).toContain("--qr-bg: #FFFFFF");
 
     await act(async () => {
