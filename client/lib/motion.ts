@@ -1,107 +1,98 @@
-import type { Variants } from "framer-motion";
+import type { Transition, Variants } from "framer-motion";
 
-export const ease = [0.22, 1, 0.36, 1] as const;
-
-export const fadeUp: Variants = {
-  hidden: { opacity: 0, y: 8 },
-  show: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -8 },
+export const UQZ_SPRING: Transition = {
+  type: "spring",
+  stiffness: 440,
+  damping: 34,
 };
 
-export const fadeUpFast: Variants = {
-  hidden: { opacity: 0, y: 8, transition: { duration: 0.18 } },
-  show: { opacity: 1, y: 0, transition: { duration: 0.18 } },
-  exit: { opacity: 0, y: -8, transition: { duration: 0.18 } },
+export const UQZ_SPRING_SNAPPY: Transition = {
+  type: "spring",
+  stiffness: 520,
+  damping: 34,
 };
 
-export const heroReveal: Variants = {
-  hidden: { opacity: 0, y: 20 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.7, ease } },
+export const UQZ_SPRING_INDICATOR: Transition = {
+  type: "spring",
+  stiffness: 450,
+  damping: 36,
 };
 
-export function cascade(index: number, step = 0.15): Variants {
-  return {
-    hidden: {},
-    show: {
-      transition: {
-        delayChildren: index * step,
-        staggerChildren: step,
-      },
-    },
-  };
-}
+export const UQZ_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
-export function wordCascade(index: number): Variants {
-  return {
-    hidden: { opacity: 0, y: 4 },
-    show: {
-      opacity: 1,
-      y: 0,
-      transition: { delay: index * 0.03, duration: 0.18, ease },
-    },
-  };
-}
+export const UQZ_DURATIONS = {
+  fast: 0.14,
+  base: 0.18,
+  medium: 0.22,
+  send: 0.28,
+} as const;
 
-export const pulse: Variants = {
-  initial: { scale: 1, opacity: 0.7 },
+export const routeContentVariants: Variants = {
+  initial: { opacity: 0, y: 4 },
   animate: {
-    scale: [1, 1.05, 1],
-    opacity: [0.7, 1, 0.7],
-    transition: { duration: 1.2, repeat: Infinity, ease },
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.16, ease: UQZ_EASE },
   },
 };
 
-export const heroGlow: Variants = {
-  initial: { opacity: 0.55, scale: 0.88 },
+export const messageRiseVariants: Variants = {
+  initial: { opacity: 0, y: 8 },
   animate: {
-    opacity: [0.55, 1, 0.55],
-    scale: [0.88, 1.12, 0.88],
-    transition: { duration: 5, repeat: Infinity, ease: "easeInOut" },
+    opacity: 1,
+    y: 0,
+    transition: { duration: UQZ_DURATIONS.medium, ease: UQZ_EASE },
   },
 };
 
-export const shake: Variants = {
-  initial: { x: 0 },
+export const reactionPopVariants: Variants = {
+  initial: { opacity: 0, scale: 0.6 },
   animate: {
-    x: [0, -8, 8, -6, 6, 0],
-    transition: { duration: 0.4 },
+    opacity: 1,
+    scale: 1,
+    transition: { type: "spring", stiffness: 500, damping: 24 },
   },
 };
 
-export function dotCycle(index: number): Variants {
-  return {
-    initial: { opacity: 0.3 },
-    animate: {
-      opacity: [0.3, 1, 0.3],
-      transition: {
-        duration: 1.2,
-        delay: index * 0.2,
-        repeat: Infinity,
-        ease: "easeInOut",
-      },
-    },
-  };
-}
+export const modalSurfaceVariants: Variants = {
+  initial: { opacity: 0, y: 10, scale: 0.98 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: { duration: 0.2, ease: UQZ_EASE },
+  },
+  exit: {
+    opacity: 0,
+    y: 6,
+    scale: 0.98,
+    transition: { duration: 0.14, ease: UQZ_EASE },
+  },
+};
 
-export function spotlightRing(
-  rect: { left: number; top: number; width: number; height: number },
-  reduceMotion: boolean,
-) {
-  return {
-    left: rect.left - 8,
-    top: rect.top - 8,
-    width: rect.width + 16,
-    height: rect.height + 16,
-    transition: { duration: reduceMotion ? 0 : 0.4, ease },
+/**
+ * Feature-detected View Transitions API wrapper.
+ * Falls back cleanly to running the update synchronously on unsupported engines.
+ */
+export function runWithViewTransition(update: () => void): void {
+  if (typeof document === "undefined") {
+    update();
+    return;
+  }
+  const doc = document as Document & {
+    startViewTransition?: (_cb: () => void) => { finished: Promise<void> };
   };
-}
-
-export function tourTooltip(reduceMotion: boolean): Variants {
-  const offset = reduceMotion ? 0 : 12;
-  const duration = reduceMotion ? 0 : 0.3;
-  return {
-    hidden: { opacity: 0, y: offset },
-    show: { opacity: 1, y: 0, transition: { duration, ease } },
-    exit: { opacity: 0, y: offset, transition: { duration, ease } },
-  };
+  const reduced =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!reduced && typeof doc.startViewTransition === "function") {
+    try {
+      doc.startViewTransition(update);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  update();
 }

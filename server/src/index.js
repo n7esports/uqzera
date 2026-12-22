@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 
 const PORT = Number(process.env.PORT) || 8080;
-const MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
+const MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_MESSAGES_PER_ROUTE = 500;
 const MAX_QUEUES = 100_000;
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
@@ -28,8 +28,10 @@ const DEFAULT_MAX_CONNECTIONS = 500;
 const DEFAULT_RELAY_RATE_LIMIT = 60;
 const DEFAULT_RELAY_RATE_WINDOW_MS = 10_000;
 const RELAY_RATE_MAX_ENTRIES = 10_000;
-// Per-IP limiter for the relay endpoints: max 30 requests per minute.
+// Per-IP limiter for HTTP relay endpoints (30/min) and WebSocket frames (180/min
+// so live messaging + signed delivered/read receipt bursts on shared NAT/IPs are not dropped).
 const IP_RATE_LIMIT = 30;
+const WS_IP_RATE_LIMIT = 180;
 const IP_RATE_WINDOW_MS = 60_000;
 const MAX_ROUTES_PER_CONNECTION = 64;
 const WS_PING_INTERVAL_MS = 30_000;
@@ -767,8 +769,8 @@ wss.on("connection", (socket, request) => {
   };
 
   socket.on("message", (message) => {
-    // Per-IP rate limit on relay traffic: max 30 requests/minute/IP.
-    if (!checkIpRateLimit(`ws:${clientIp}`).allowed) {
+    // Per-IP rate limit on WebSocket relay frames (allows messaging + receipt bursts).
+    if (!checkIpRateLimit(`ws:${clientIp}`, WS_IP_RATE_LIMIT).allowed) {
       securityLog("rate_limited", { clientIp, transport: "websocket_ip_limit" });
       send(socket, { status: "error", message: "Too many relay requests" });
       return;

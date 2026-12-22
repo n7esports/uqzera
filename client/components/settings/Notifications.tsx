@@ -11,11 +11,13 @@ import {
 } from "lucide-react";
 import { useSettingsStore } from "../../store/useSettingsStore";
 import {
+  dispatchNotification,
   getNotificationPermissionState,
   isIosStandaloneHintNeeded,
   requestNotificationPermissionFromGesture,
   type NotificationPermissionState,
 } from "../../lib/notifications";
+import { useChatStore } from "../../store/useChatStore";
 
 function ToggleSwitch({
   checked,
@@ -70,6 +72,7 @@ export default function Notifications() {
 
   const [permission, setPermission] = useState<NotificationPermissionState>("default");
   const [showIosHint, setShowIosHint] = useState(false);
+  const [testStatus, setTestStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setPermission(getNotificationPermissionState());
@@ -93,6 +96,41 @@ export default function Notifications() {
       }
     }
     setNotificationsEnabled(next);
+  };
+
+  const handleSendTestNotification = async () => {
+    setTestStatus("Sending...");
+    let current = getNotificationPermissionState();
+    if (current === "default") {
+      current = await requestNotificationPermissionFromGesture();
+      setPermission(current);
+    }
+    useChatStore.getState().showToast({
+      id: `test-notif-${Date.now()}`,
+      message: "UQZERA test alert delivered",
+      type: "info",
+    });
+    const res = await dispatchNotification({
+      senderAlias: "UQZERA",
+      preview: hideNotificationPreviews
+        ? undefined
+        : "Test notification delivered via local client pipeline.",
+      privacyLevel: hideNotificationPreviews ? "hidden" : "preview",
+      playSound: notificationSounds,
+      enabled: true,
+      forceSystem: true,
+    });
+    if (res.delivered) {
+      setTestStatus(
+        res.channel === "service-worker"
+          ? "Delivered via Service Worker notification + in-app toast."
+          : "Delivered via browser system notification + in-app toast.",
+      );
+    } else {
+      setTestStatus(
+        `In-app toast shown. System notification blocked (${res.reason ?? "unavailable"}).`,
+      );
+    }
   };
 
   const permissionBadgeLabel =
@@ -133,7 +171,7 @@ export default function Notifications() {
                 Desktop Message Alerts
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
-                Show browser notifications when encrypted messages arrive while this tab is unfocused.
+                Show browser notifications when encrypted messages arrive while this tab is unfocused or another thread is open.
               </p>
               {permission === "denied" && (
                 <p className="mt-1 text-[11px] text-[var(--danger)]">
@@ -142,7 +180,7 @@ export default function Notifications() {
               )}
               {showIosHint && (
                 <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  On iOS Safari, tap Share then &ldquo;Add to Home Screen&rdquo; to enable PWA notifications.
+                  On iOS Safari, tap Share, then Add to Home Screen, then launch UQZERA from your Home Screen to enable system notifications.
                 </p>
               )}
             </div>
@@ -153,6 +191,25 @@ export default function Notifications() {
             label="Toggle Desktop Message Alerts"
             testId="toggle-desktop-notifications"
           />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              Verify Alert Delivery
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {testStatus ?? "Trigger a local test alert to confirm system notifications, toast, and sound."}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="send-test-notification"
+            onClick={() => void handleSendTestNotification()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)]"
+          >
+            Send Test Notification
+          </button>
         </div>
 
         <div className="flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">

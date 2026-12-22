@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   MessageCircle,
   UserPlus,
@@ -15,6 +15,7 @@ import { useChatStore } from "../../store/useChatStore";
 import { getInitials, useProfileStore } from "../../store/useProfileStore";
 import { useTheme } from "../providers/ThemeProvider";
 import { UqzeraShieldLogo } from "./UqzeraLogo";
+import { navigateWithLoader, useNavigationTransition } from "./NavigationTransitionProvider";
 
 type IconRailProps = {
   onOpenChats?: () => void;
@@ -39,8 +40,8 @@ export default function IconRail({
   settingsActive: settingsActiveProp,
   className,
 }: IconRailProps) {
-  const router = useRouter();
   const pathname = usePathname();
+  const { startLoader } = useNavigationTransition();
   const { theme, toggleTheme } = useTheme();
   const displayName = useProfileStore((s) => s.displayName);
   const avatarDataUrl = useProfileStore((s) => s.avatarDataUrl);
@@ -50,6 +51,7 @@ export default function IconRail({
   const totalUnread = useChatStore((s) =>
     s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
   );
+  const pendingRequestCount = useChatStore((s) => s.pendingRequests.length);
 
   const onChatsRoute = pathname === "/chats" || pathname?.startsWith("/chats/") || false;
   const onNotesRoute = pathname === "/notes" || pathname?.startsWith("/notes/") || false;
@@ -74,41 +76,45 @@ export default function IconRail({
     setActiveChat(null);
     setGuideActive(false);
     if (onChatsRoute) {
+      if (addPersonActive || guideTabActive) startLoader("/chats");
       onOpenChats?.();
       return;
     }
-    router.push("/chats");
+    navigateWithLoader("/chats");
   };
 
   const handleAddPerson = () => {
     setGuideActive(false);
     if (onChatsRoute && onOpenContacts) {
+      if (!addPersonActive) startLoader("/chats?view=add-person");
       onOpenContacts();
       return;
     }
-    router.push("/chats?view=add-person");
+    navigateWithLoader("/chats?view=add-person");
   };
 
   const handleNotes = () => {
     setGuideActive(false);
     if (onNotesRoute) return;
-    router.push("/notes");
+    navigateWithLoader("/notes");
   };
 
   const handleGuide = () => {
     if (onChatsRoute && onOpenGuide) {
+      if (!guideTabActive) startLoader("/chats?view=guide");
       onOpenGuide();
       return;
     }
-    router.push("/chats?view=guide");
+    navigateWithLoader("/chats?view=guide");
   };
 
   const handleSettingsClick = () => {
     if (onOpenSettings) {
+      startLoader("/settings");
       onOpenSettings();
       return;
     }
-    router.push("/settings");
+    navigateWithLoader("/settings");
   };
 
   const handleAccountClick = () => {
@@ -120,7 +126,7 @@ export default function IconRail({
       onOpenIdentity();
       return;
     }
-    router.push("/settings?section=account");
+    navigateWithLoader("/settings?section=account");
   };
 
   return (
@@ -167,7 +173,11 @@ export default function IconRail({
           <button
             type="button"
             data-testid="rail-add-person"
-            aria-label="Add person"
+            aria-label={
+              pendingRequestCount > 0
+                ? `Add person (${pendingRequestCount} pending requests)`
+                : "Add person"
+            }
             aria-current={addPersonActive ? "page" : undefined}
             onClick={handleAddPerson}
             className={itemClass(addPersonActive)}
@@ -176,6 +186,14 @@ export default function IconRail({
               <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-[var(--rail-active)]" />
             )}
             <UserPlus className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+            {pendingRequestCount > 0 && (
+              <span
+                data-testid="rail-requests-badge"
+                className="absolute -right-0.5 -top-0.5 flex min-w-[16px] h-4 items-center justify-center rounded-full bg-[#10B981] px-1 text-[10px] font-bold text-[#04140E] tabular-nums"
+              >
+                {pendingRequestCount > 99 ? "99+" : pendingRequestCount}
+              </span>
+            )}
           </button>
 
           <button

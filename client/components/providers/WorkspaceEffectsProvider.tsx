@@ -4,8 +4,15 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, Shield } from "lucide-react";
 import { useSettingsStore } from "../../store/useSettingsStore";
-import { useChatStore } from "../../store/useChatStore";
+import {
+  PENDING_REQUESTS_STORAGE_KEY,
+  startChatServices,
+  SYNC_BROADCAST_CHANNEL,
+  useChatStore,
+} from "../../store/useChatStore";
+import { useVaultStore } from "../../store/useVaultStore";
 import { applyTabDisguise } from "../../lib/tabDisguise";
+import { attachAudioUnlockListeners } from "../../lib/notifications";
 
 export const QUICK_HIDE_EVENT = "uqzera:quick-hide";
 
@@ -21,6 +28,7 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
   const quickHideShortcut = useSettingsStore((s) => s.quickHideShortcut);
   const tabDisguise = useSettingsStore((s) => s.tabDisguise);
   const reduceMotion = useSettingsStore((s) => s.reduceMotion);
+  const vaultReady = useVaultStore((s) => s.isReady);
   const totalUnread = useChatStore((s) =>
     s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
   );
@@ -28,6 +36,43 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
   const [curtainActive, setCurtainActive] = useState(false);
   const [panicActive, setPanicActive] = useState(false);
   const lastEscRef = useRef<number>(0);
+
+  // Mount WebSocket relay and incoming packet dispatcher globally across all routes
+  useEffect(() => {
+    if (!vaultReady) return;
+    void startChatServices().catch(() => {});
+  }, [vaultReady]);
+
+  // Unlock Web Audio on first user interaction for Safari notification chimes
+  useEffect(() => attachAudioUnlockListeners(), []);
+
+  // Cross-tab BroadcastChannel + localStorage sync for pending requests
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
+        channel.onmessage = (event) => {
+          if (event.data?.type === "pending_requests_updated") {
+            useChatStore.getState().syncPendingRequestsFromStorage();
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PENDING_REQUESTS_STORAGE_KEY) {
+        useChatStore.getState().syncPendingRequestsFromStorage();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+    };
+  }, []);
 
   // Sync Stealth Tab Disguise & Unread Document Title Counter
   useEffect(() => {
