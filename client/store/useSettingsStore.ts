@@ -21,6 +21,12 @@ export type CanvasTextureMode = "solid" | "dots" | "grid";
 export type MessageDensityMode = "compact" | "default" | "comfortable";
 export type TextSizeMode = "sm" | "md" | "lg";
 export type AutoPurgeDays = 0 | 7 | 30 | 90;
+export type AccentPreset = "emerald" | "teal" | "cyan";
+export type TimestampFormat = "12h" | "24h";
+export type AutoReconnectPolicy = "aggressive" | "balanced" | "manual";
+export type BackupReminderCadence = "weekly" | "monthly" | "off";
+export type NotificationToneSetting = "muted" | "soft-tick" | "clean-ping" | "double-tap";
+export type NotificationPrivacySetting = "preview" | "sender" | "hidden";
 
 export const DEFAULT_TTL_SECONDS: Record<DefaultTtlPreset, number> = {
   off: 0,
@@ -60,6 +66,8 @@ export interface SettingsState {
   // Theme
   theme: ThemeMode;
   setTheme: (_theme: ThemeMode) => void;
+  accentPreset: AccentPreset;
+  setAccentPreset: (_preset: AccentPreset) => void;
 
   // Layout (legacy + new)
   density: DensityMode;
@@ -69,19 +77,23 @@ export interface SettingsState {
   monospaceKeys: boolean;
   setMonospaceKeys: (_enabled: boolean) => void;
 
-  // Appearance (Phase 3)
+  // Appearance (Phase 3 + Stage 4)
   chatDoodleTheme: ChatDoodleTheme;
   setChatDoodleTheme: (_theme: ChatDoodleTheme) => void;
   perChatDoodleTheme: Record<string, ChatDoodleTheme>;
   setChatDoodleOverride: (_chatId: string, _theme: ChatDoodleTheme | null) => void;
   canvasTexture: CanvasTextureMode;
   setCanvasTexture: (_texture: CanvasTextureMode) => void;
+  wallpaperOpacity: number;
+  setWallpaperOpacity: (_opacity: number) => void;
   messageDensity: MessageDensityMode;
   setMessageDensity: (_density: MessageDensityMode) => void;
   textSize: TextSizeMode;
   setTextSize: (_size: TextSizeMode) => void;
+  timestampFormat: TimestampFormat;
+  setTimestampFormat: (_format: TimestampFormat) => void;
 
-  // Privacy & Screen Protection (Phase 2)
+  // Privacy & Lock (Phase 2 + Stage 4)
   privacyCurtain: boolean;
   setPrivacyCurtain: (_enabled: boolean) => void;
   quickHideShortcut: boolean;
@@ -102,24 +114,56 @@ export interface SettingsState {
   setLinkPreviews: (_enabled: boolean) => void;
   screenSecurity: boolean;
   setScreenSecurity: (_enabled: boolean) => void;
+  blockUnknownRequests: boolean;
+  setBlockUnknownRequests: (_enabled: boolean) => void;
+  appLockEnabled: boolean;
+  setAppLockEnabled: (_enabled: boolean) => void;
+  appLockTimeoutMinutes: number;
+  setAppLockTimeoutMinutes: (_minutes: number) => void;
+  sealedSenderEnabled: boolean;
+  setSealedSenderEnabled: (_enabled: boolean) => void;
 
-  // Chats / Workspace
+  // Chats / Input
   enterToSend: boolean;
   setEnterToSend: (_enabled: boolean) => void;
+  inlineMarkdown: boolean;
+  setInlineMarkdown: (_enabled: boolean) => void;
+  spellcheckEnabled: boolean;
+  setSpellcheckEnabled: (_enabled: boolean) => void;
+  linkClickConfirm: boolean;
+  setLinkClickConfirm: (_enabled: boolean) => void;
+  showVerifiedBadges: boolean;
+  setShowVerifiedBadges: (_enabled: boolean) => void;
   keepChatsArchived: boolean;
   setKeepChatsArchived: (_enabled: boolean) => void;
   showSandboxChat: boolean;
   setShowSandboxChat: (_enabled: boolean) => void;
 
-  // Storage
+  // Storage & Backup
   autoPurgeDays: AutoPurgeDays;
   setAutoPurgeDays: (_days: AutoPurgeDays) => void;
+  backupReminderCadence: BackupReminderCadence;
+  setBackupReminderCadence: (_cadence: BackupReminderCadence) => void;
+  includeSettingsInBackup: boolean;
+  setIncludeSettingsInBackup: (_enabled: boolean) => void;
 
-  // Notifications / Motion / Advanced
+  // Notifications / Sound / Motion / Advanced
   notificationsEnabled: boolean;
   setNotificationsEnabled: (_enabled: boolean) => void;
   notificationSounds: boolean;
   setNotificationSounds: (_enabled: boolean) => void;
+  notificationTone: NotificationToneSetting;
+  setNotificationTone: (_tone: NotificationToneSetting) => void;
+  notificationVolume: number;
+  setNotificationVolume: (_volume: number) => void;
+  notificationPrivacy: NotificationPrivacySetting;
+  setNotificationPrivacy: (_level: NotificationPrivacySetting) => void;
+  quietHoursEnabled: boolean;
+  setQuietHoursEnabled: (_enabled: boolean) => void;
+  quietHoursFrom: string;
+  setQuietHoursFrom: (_from: string) => void;
+  quietHoursTo: string;
+  setQuietHoursTo: (_to: string) => void;
   showPreviews: boolean;
   setShowPreviews: (_enabled: boolean) => void;
   hideNotificationPreviews: boolean;
@@ -129,9 +173,13 @@ export interface SettingsState {
   cryptoInspectorMode: boolean;
   setCryptoInspectorMode: (_enabled: boolean) => void;
 
-  // Network
+  // Network & Relay
   relayUrl: string;
   setRelayUrl: (_url: string) => void;
+  autoReconnectPolicy: AutoReconnectPolicy;
+  setAutoReconnectPolicy: (_policy: AutoReconnectPolicy) => void;
+  coverTrafficJitter: boolean;
+  setCoverTrafficJitter: (_enabled: boolean) => void;
 
   // Identity mirror (legacy compatibility)
   username: string;
@@ -142,7 +190,7 @@ export interface SettingsState {
   setAvatarDataUrl: (_url: string | null) => void;
 }
 
-const DEFAULT_RELAY = "wss://relay.uqzera.net";
+const DEFAULT_RELAY = "wss://uqzera-private-messenger.onrender.com/";
 
 export const useSettingsStore = create<SettingsState>()(
   persist(
@@ -150,6 +198,8 @@ export const useSettingsStore = create<SettingsState>()(
       // Theme
       theme: "dark",
       setTheme: (theme) => set({ theme }),
+      accentPreset: "emerald",
+      setAccentPreset: (accentPreset) => set({ accentPreset }),
 
       // Legacy layout
       density: "standard",
@@ -179,6 +229,9 @@ export const useSettingsStore = create<SettingsState>()(
         }),
       canvasTexture: "solid",
       setCanvasTexture: (canvasTexture) => set({ canvasTexture }),
+      wallpaperOpacity: 0.06,
+      setWallpaperOpacity: (wallpaperOpacity) =>
+        set({ wallpaperOpacity: Math.min(0.12, Math.max(0.02, wallpaperOpacity)) }),
       messageDensity: "default",
       setMessageDensity: (messageDensity) =>
         set({
@@ -187,8 +240,10 @@ export const useSettingsStore = create<SettingsState>()(
         }),
       textSize: "md",
       setTextSize: (textSize) => set({ textSize }),
+      timestampFormat: "12h",
+      setTimestampFormat: (timestampFormat) => set({ timestampFormat }),
 
-      // Privacy
+      // Privacy & Lock
       privacyCurtain: false,
       setPrivacyCurtain: (privacyCurtain) =>
         set({ privacyCurtain, screenSecurity: privacyCurtain }),
@@ -211,38 +266,88 @@ export const useSettingsStore = create<SettingsState>()(
       screenSecurity: false,
       setScreenSecurity: (screenSecurity) =>
         set({ screenSecurity, privacyCurtain: screenSecurity }),
+      blockUnknownRequests: false,
+      setBlockUnknownRequests: (blockUnknownRequests) => set({ blockUnknownRequests }),
+      appLockEnabled: false,
+      setAppLockEnabled: (appLockEnabled) => set({ appLockEnabled }),
+      appLockTimeoutMinutes: 5,
+      setAppLockTimeoutMinutes: (appLockTimeoutMinutes) => set({ appLockTimeoutMinutes }),
+      sealedSenderEnabled: false,
+      setSealedSenderEnabled: (sealedSenderEnabled) => set({ sealedSenderEnabled }),
 
-      // Chats / Workspace
+      // Chats / Input
       enterToSend: true,
       setEnterToSend: (enterToSend) => set({ enterToSend }),
+      inlineMarkdown: true,
+      setInlineMarkdown: (inlineMarkdown) => set({ inlineMarkdown }),
+      spellcheckEnabled: true,
+      setSpellcheckEnabled: (spellcheckEnabled) => set({ spellcheckEnabled }),
+      linkClickConfirm: true,
+      setLinkClickConfirm: (linkClickConfirm) => set({ linkClickConfirm }),
+      showVerifiedBadges: true,
+      setShowVerifiedBadges: (showVerifiedBadges) => set({ showVerifiedBadges }),
       keepChatsArchived: true,
       setKeepChatsArchived: (keepChatsArchived) => set({ keepChatsArchived }),
       showSandboxChat: true,
       setShowSandboxChat: (showSandboxChat) => set({ showSandboxChat }),
 
-      // Storage
+      // Storage & Backup
       autoPurgeDays: 0,
       setAutoPurgeDays: (autoPurgeDays) => set({ autoPurgeDays }),
+      backupReminderCadence: "monthly",
+      setBackupReminderCadence: (backupReminderCadence) => set({ backupReminderCadence }),
+      includeSettingsInBackup: true,
+      setIncludeSettingsInBackup: (includeSettingsInBackup) => set({ includeSettingsInBackup }),
 
-      // Notifications / Motion / Advanced
+      // Notifications / Sound / Motion / Advanced
       notificationsEnabled: true,
       setNotificationsEnabled: (notificationsEnabled) => set({ notificationsEnabled }),
       notificationSounds: true,
       setNotificationSounds: (notificationSounds) => set({ notificationSounds }),
+      notificationTone: "soft-tick",
+      setNotificationTone: (notificationTone) => set({ notificationTone }),
+      notificationVolume: 0.5,
+      setNotificationVolume: (notificationVolume) =>
+        set({ notificationVolume: Math.min(1, Math.max(0, notificationVolume)) }),
+      notificationPrivacy: "preview",
+      setNotificationPrivacy: (notificationPrivacy) =>
+        set({
+          notificationPrivacy,
+          hideNotificationPreviews: notificationPrivacy === "hidden",
+          showPreviews: notificationPrivacy === "preview",
+        }),
+      quietHoursEnabled: false,
+      setQuietHoursEnabled: (quietHoursEnabled) => set({ quietHoursEnabled }),
+      quietHoursFrom: "22:00",
+      setQuietHoursFrom: (quietHoursFrom) => set({ quietHoursFrom }),
+      quietHoursTo: "07:00",
+      setQuietHoursTo: (quietHoursTo) => set({ quietHoursTo }),
       showPreviews: true,
       setShowPreviews: (showPreviews) =>
-        set({ showPreviews, hideNotificationPreviews: !showPreviews }),
+        set({
+          showPreviews,
+          hideNotificationPreviews: !showPreviews,
+          notificationPrivacy: showPreviews ? "preview" : "hidden",
+        }),
       hideNotificationPreviews: false,
       setHideNotificationPreviews: (hideNotificationPreviews) =>
-        set({ hideNotificationPreviews, showPreviews: !hideNotificationPreviews }),
+        set({
+          hideNotificationPreviews,
+          showPreviews: !hideNotificationPreviews,
+          notificationPrivacy: hideNotificationPreviews ? "hidden" : "preview",
+        }),
       reduceMotion: false,
       setReduceMotion: (reduceMotion) => set({ reduceMotion }),
       cryptoInspectorMode: false,
       setCryptoInspectorMode: (cryptoInspectorMode) => set({ cryptoInspectorMode }),
 
-      // Network
+      // Network & Relay
       relayUrl: DEFAULT_RELAY,
       setRelayUrl: (relayUrl) => set({ relayUrl }),
+      autoReconnectPolicy: "balanced",
+      setAutoReconnectPolicy: (autoReconnectPolicy) => set({ autoReconnectPolicy }),
+      coverTrafficJitter: false,
+      setCoverTrafficJitter: (coverTrafficJitter) => set({ coverTrafficJitter }),
 
       // Identity mirror
       username: "Anonymous",
@@ -255,7 +360,7 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: "uqzera-client-settings",
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 2,
+      version: 3,
     },
   ),
 );

@@ -33,7 +33,7 @@ import { SearchChatsIcon } from "../icons/outline/SearchChatsIcon";
 import { ChatBubbleIcon } from "../icons/outline/ChatBubbleIcon";
 import { DocumentIcon } from "../icons/outline/DocumentIcon";
 
-const MAX_PINNED_CHATS = 3;
+const MAX_PINNED_CHATS = 10;
 const ARCHIVED_LIST_ID = "archived";
 const LONG_PRESS_MS = 420;
 const SWIPE_REVEAL_WIDTH = 144;
@@ -650,7 +650,16 @@ export default function ChatList({
 
                 <span className="mt-0.5 flex items-center justify-between gap-2 pr-5">
                   <span className={`truncate text-xs ${textSecondary}`}>
-                    {lastMessage?.outgoing ? `You: ${preview}` : preview}
+                    {chat.draftText?.trim() ? (
+                      <>
+                        <span className="font-semibold text-[#10B981] mr-1">Draft:</span>
+                        {chat.draftText.trim()}
+                      </>
+                    ) : lastMessage?.outgoing ? (
+                      `You: ${preview}`
+                    ) : (
+                      preview
+                    )}
                   </span>
                   {chat.unreadCount > 0 && (
                     <span
