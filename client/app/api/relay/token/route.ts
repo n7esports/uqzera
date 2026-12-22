@@ -1,33 +1,27 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
-import { jwtVerify } from "jose/jwt/verify";
 import { checkRateLimit } from "@/lib/rateLimit";
 
 const TOKEN_TTL_MS = 5 * 60 * 1000;
 
-async function hasValidSession(request: Request): Promise<boolean> {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const match = cookieHeader.match(/(?:^|;\s*)uqzera_session=([^;]+)/);
-  if (!match) return false;
-  let token: string;
-  try {
-    token = decodeURIComponent(match[1]);
-  } catch {
-    return false;
-  }
-  if (!token) return false;
-  const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 32) return false;
-  try {
-    await jwtVerify(token, new TextEncoder().encode(secret), {
-      issuer: "uqzera",
-      audience: "uqzera-web",
-      algorithms: ["HS256"],
-    });
-    return true;
-  } catch {
-    return false;
-  }
+const DEFAULT_ALLOWED_ORIGINS = [
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "http://localhost:3002",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:3001",
+  "http://127.0.0.1:3002",
+  "https://uqzera.vercel.app",
+];
+
+function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin || origin === "null") return true; // allow missing/null Origin (mobile apps, some proxies)
+  if (DEFAULT_ALLOWED_ORIGINS.includes(origin)) return true;
+  const extra = (process.env.UQZERA_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  return extra.includes(origin);
 }
 
 export async function POST(request: Request) {
@@ -48,17 +42,16 @@ export async function POST(request: Request) {
       );
     }
 
-    const relaySecret = process.env.UQZERA_RELAY_TOKEN?.trim();
-    // Allow anonymous access when relay token is not configured (local/dev).
-    // The relay server also accepts anonymous connections when UQZERA_RELAY_TOKEN is unset.
-    const requireAuth = Boolean(relaySecret) && process.env.NODE_ENV === "production";
-    if (requireAuth && !(await hasValidSession(request))) {
+    // Origin check to prevent token minting abuse from unauthorized domains
+    const origin = request.headers.get("origin");
+    if (!isAllowedOrigin(origin)) {
       return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401, headers: { "Cache-Control": "no-store" } },
+        { error: "Origin not allowed" },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
       );
     }
 
+    const relaySecret = process.env.UQZERA_RELAY_TOKEN?.trim();
     if (!relaySecret) {
       if (process.env.NODE_ENV === "production") {
         return NextResponse.json(
