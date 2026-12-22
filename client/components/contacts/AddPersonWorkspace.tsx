@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { motion } from "framer-motion";
 import jsQR from "jsqr";
 import {
   Camera,
@@ -743,7 +744,7 @@ export default function AddPersonWorkspace({
     >
       {/* Left Pane: Wordmark, Search/Paste + Live Validation Pill, Add Person Header, Quick-Action Cards */}
       <aside className="flex w-full md:w-[328px] lg:w-[364px] shrink-0 flex-col border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--sidebar)]">
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border)] px-5">
           <div className="flex items-center gap-2.5 select-none">
             <span className="font-mono text-base font-bold tracking-[0.18em] text-[var(--text-primary)]">
               UQ<span className="text-[var(--accent)]">Z</span>ERA
@@ -888,8 +889,11 @@ export default function AddPersonWorkspace({
             </div>
           )}
 
-          {/* Emerald Add Person heading bar */}
-          <div className="flex items-center justify-between rounded-xl border border-[var(--accent)] bg-[var(--selected)] px-3.5 py-2.5">
+          {/* Emerald Add Person heading bar (desktop only; hidden on mobile so 5-icon row sits directly below input) */}
+          <div
+            data-testid="add-person-desktop-banner"
+            className="hidden md:flex items-center justify-between rounded-xl border border-[var(--accent-border)] bg-[var(--selected)] px-3.5 py-2.5"
+          >
             <div className="flex items-center gap-2">
               <UserPlus className="h-4 w-4 text-[var(--accent)]" />
               <h1 className="text-sm font-semibold tracking-tight text-[var(--accent)]">
@@ -910,8 +914,58 @@ export default function AddPersonWorkspace({
             </button>
           </div>
 
-          {/* Inline quick-action cards */}
-          <nav aria-label="Add Person actions" className="space-y-1.5">
+          {/* Mobile (< md) compact 5-icon horizontal action row */}
+          <nav
+            aria-label="Mobile contact actions"
+            data-testid="mobile-contacts-action-bar"
+            className="grid grid-cols-5 gap-2 md:hidden"
+          >
+            {navRows.map((row) => {
+              const Icon = row.icon;
+              const active = mode === row.id;
+              return (
+                <button
+                  key={`mobile-${row.id}`}
+                  type="button"
+                  data-testid={`mobile-contact-action-${row.id}`}
+                  aria-label={row.label}
+                  aria-pressed={active}
+                  title={row.label}
+                  onClick={() => {
+                    setMode(row.id);
+                    setFormError(null);
+                    setUploadError(null);
+                  }}
+                  className={`relative flex h-12 min-h-[44px] items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                    active
+                      ? "border-[var(--accent-border)] bg-[var(--selected)] text-[var(--accent)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  {row.badge !== undefined && row.badge > 0 && (
+                    <span
+                      data-testid="mobile-pending-badge"
+                      className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[10px] font-bold tabular-nums text-[var(--on-accent)]"
+                    >
+                      {row.badge > 99 ? "99+" : row.badge}
+                    </span>
+                  )}
+                  {active && (
+                    <motion.span
+                      layoutId="contacts-mobile-active-bar"
+                      aria-hidden="true"
+                      className="absolute bottom-0 left-2.5 right-2.5 h-[2px] rounded-full bg-[var(--accent)]"
+                      transition={{ type: "spring", stiffness: 440, damping: 34 }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Desktop (>= md) vertical quick-action list with sliding 2px emerald left accent bar */}
+          <nav aria-label="Add Person actions" className="hidden md:block space-y-1.5">
             {navRows.map((row) => {
               const Icon = row.icon;
               const active = mode === row.id;
@@ -920,21 +974,30 @@ export default function AddPersonWorkspace({
                   key={row.id}
                   type="button"
                   data-testid={row.testId}
+                  aria-pressed={active}
                   onClick={() => {
                     setMode(row.id);
                     setFormError(null);
                     setUploadError(null);
                   }}
-                  className={`group flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                  className={`group relative flex w-full items-center gap-3 overflow-hidden rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                     active
-                      ? "border-[var(--accent)] bg-[var(--selected)] text-[var(--text-primary)]"
+                      ? "border-[var(--border-strong)] bg-[var(--selected)] text-[var(--text-primary)]"
                       : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)]"
                   }`}
                 >
+                  {active && (
+                    <motion.span
+                      layoutId="contacts-desktop-active-bar"
+                      aria-hidden="true"
+                      className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-r bg-[var(--accent)]"
+                      transition={{ type: "spring", stiffness: 440, damping: 34 }}
+                    />
+                  )}
                   <div
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                       active
-                        ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]"
+                        ? "border-[var(--accent-border)] bg-[var(--surface)] text-[var(--accent)]"
                         : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] group-hover:text-[var(--accent)]"
                     }`}
                   >
@@ -944,7 +1007,7 @@ export default function AddPersonWorkspace({
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium">{row.label}</span>
                       {row.badge !== undefined && (
-                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--on-accent)]">
+                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--on-accent)]">
                           {row.badge}
                         </span>
                       )}
@@ -967,8 +1030,11 @@ export default function AddPersonWorkspace({
         </div>
       </aside>
 
-      {/* Right Canvas */}
-      <main className="flex flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar bg-[var(--canvas)] p-5 sm:p-6">
+      {/* Right Canvas with mobile safe-area bottom clearance */}
+      <main
+        data-testid="contacts-detail-pane"
+        className="flex flex-1 min-h-0 flex-col overflow-y-auto custom-scrollbar bg-[var(--canvas)] p-5 sm:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]"
+      >
         <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center">
           {/* Empty State with scannable quick actions */}
           {mode === "empty" && (
