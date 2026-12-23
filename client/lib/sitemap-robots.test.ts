@@ -28,6 +28,6 @@ describe("SEO: sitemap and robots", () => {
     expect(apiDisallow.disallow).toContain("/api/");
     expect(apiDisallow.disallow).toContain("/notes");
     expect(apiDisallow.disallow).toContain("/settings");
-    expect(apiDisallow.disallow).toContain("/chats");
+    expect(apiDisallow.disallow).not.toContain("/chats");
   });
 });
