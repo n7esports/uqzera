@@ -243,5 +243,9 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/maintenance", "/forbidden", "/((?!_next/static|_next/image|favicon|icon-).*)"],
+  matcher: [
+    "/maintenance",
+    "/forbidden",
+    "/((?!_next/static|_next/image|favicon|icon-|sitemap\\.xml|robots\\.txt|google).*)",
+  ],
 };

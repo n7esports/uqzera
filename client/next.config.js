@@ -4,6 +4,7 @@ const { PHASE_DEVELOPMENT_SERVER } = require('next/constants');
 module.exports = (phase) => ({
   reactStrictMode: true,
   poweredByHeader: false,
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "https://uqzera.vercel.app"),
   images: {
     unoptimized: true,
   },
