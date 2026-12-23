@@ -348,17 +348,6 @@ export default function AccountSettings({
               Stored locally on this device. Photos are square-cropped to 256×256 WebP/PNG.
             </p>
           </div>
-          {updatedAt && (
-            <span
-              className="font-mono text-[11px]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {new Date(updatedAt).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </span>
-          )}
         </div>
 
         {/* Avatar Row */}

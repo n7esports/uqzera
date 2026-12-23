@@ -113,8 +113,19 @@ const FORBIDDEN_HTML = `<!DOCTYPE html>
 
 const STATIC_ERROR_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
-const HSTS_HEADER = "max-age=31536000; includeSubDomains";
+const PERMISSIONS_POLICY =
+  "geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)";
+const HSTS_HEADER = "max-age=63072000; includeSubDomains; preload";
+
+function generateCspNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
 
 function applyBaseSecurityHeaders(
   headers: Headers,
@@ -124,6 +135,8 @@ function applyBaseSecurityHeaders(
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Resource-Policy", "same-origin");
   headers.set("Permissions-Policy", PERMISSIONS_POLICY);
   if (isProduction && !isLoopbackHost) {
     headers.set("Strict-Transport-Security", HSTS_HEADER);
@@ -181,35 +194,58 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
-  // CSP in production: allow self, Next.js static/RSC inline hydration scripts,
-  // and WebAssembly (libsodium + sql.js); connect to Supabase and relay.
-  // Applied unconditionally (no User-Agent crawler bypass).
+  const nonce = generateCspNonce();
+  const relayConnectOrigins = [
+    "https://uqzera-private-messenger.onrender.com",
+    "wss://uqzera-private-messenger.onrender.com",
+  ];
+  const customRelayEnv = process.env.NEXT_PUBLIC_RELAY_URL?.trim();
+  if (customRelayEnv) {
+    try {
+      const parsed = new URL(customRelayEnv);
+      relayConnectOrigins.push(parsed.origin);
+    } catch {
+      // ignore invalid custom URL
+    }
+  }
+
+  // Strict nonce-based CSP in production (no 'unsafe-inline' in script-src).
   const cspDirectives = isProduction
     ? [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+        `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`,
         "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data: https:",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
         isLoopbackHost
-          ? "connect-src 'self' https: wss: ws://localhost:* ws://127.0.0.1:*"
-          : "connect-src 'self' https: wss:",
+          ? `connect-src 'self' ${relayConnectOrigins.join(" ")} http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*`
+          : `connect-src 'self' ${relayConnectOrigins.join(" ")}`,
         "font-src 'self'",
         "object-src 'none'",
-        "base-uri 'self'",
+        "base-uri 'none'",
         "form-action 'self'",
         "frame-ancestors 'none'",
         ...(isLoopbackHost ? [] : ["upgrade-insecure-requests"]),
       ].join("; ")
     : "";
 
-  const response = NextResponse.next();
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  const response = NextResponse.next({
+    request: { headers: requestHeaders },
+  });
   if (cspDirectives) {
     response.headers.set("Content-Security-Policy", cspDirectives);
   }
+  response.headers.set("x-nonce", nonce);
   applyBaseSecurityHeaders(response.headers, isProduction, isLoopbackHost);
   return response;
 }
 
 export const config = {
-  matcher: ["/maintenance", "/forbidden", "/((?!_next/static|_next/image|favicon|icon-).*)"],
+  matcher: [
+    "/maintenance",
+    "/forbidden",
+    "/((?!_next/static|_next/image|favicon|icon-|sitemap\\.xml|robots\\.txt|google).*)",
+  ],
 };

@@ -32,10 +32,20 @@ export type { ChatMessage, ChatSummary, MessageStatus, MessageReplyRef, PendingR
 export const SANDBOX_CHAT_ID = "sandbox-demo";
 export const SANDBOX_SEEDED_STORAGE_KEY = "uqzera.sandbox.seeded";
 export const ACCEPTED_PEERS_STORAGE_KEY = "uqzera.accepted-peers.v1";
+export const PENDING_REQUESTS_STORAGE_KEY = "uqzera.pending-requests.v1";
+export const SYNC_BROADCAST_CHANNEL = "uqzera-sync";
 const SANDBOX_PUBKEY = "uqz1.sandbox.local.demo";
 const SANDBOX_SEED_MSG_1_ID = "sandbox-seed-1";
 const SANDBOX_SEED_MSG_2_ID = "sandbox-seed-2";
 const SANDBOX_SEED_MSG_3_ID = "sandbox-seed-3";
+
+export interface ReceiptDiagnostics {
+  receiptsSent: number;
+  receiptsReceived: number;
+  receiptsApplied: number;
+  receiptsDropped: number;
+  lastDropReason: string | null;
+}
 
 export const MESSAGE_STATUS_RANK: Record<MessageStatus, number> = {
   queued: 0,
@@ -68,6 +78,7 @@ export interface ChatState {
   isRelayConnected: boolean;
   relayStatus: "disconnected" | "connecting" | "connected" | "error";
   transportError: string | null;
+  receiptDiagnostics: ReceiptDiagnostics;
   typingByChat: Record<string, boolean>;
   peerTypingByChat: Record<string, boolean>;
   isLoading: boolean;
@@ -102,6 +113,9 @@ export interface ChatState {
   dismissToast: (toastId: string) => void;
   acceptPendingRequest: (senderKey: string, nickname?: string) => Promise<void>;
   dismissPendingRequest: (senderKey: string) => void;
+  syncPendingRequestsFromStorage: () => void;
+  confirmPeerKeyChange: (chatId: string) => Promise<void>;
+  setDraftText: (chatId: string, draft: string) => void;
   setRelayStatus: (status: "disconnected" | "connecting" | "connected" | "error") => void;
   reconnectRelay: () => void;
   setActiveChat: (chatId: string | null) => void;
@@ -363,6 +377,68 @@ function clearSensitiveMemoryState(): void {
 }
 
 const sentReceiptKeys = new Set<string>();
+const pendingReceiptsQueue: Array<{
+  chat: Pick<ChatSummary, "id" | "kind" | "recipientPubKey" | "peerSigningPubKey">;
+  messageId: string;
+  status: "delivered" | "read";
+}> = [];
+
+function bumpReceiptDiag(
+  patch: Partial<ReceiptDiagnostics> & {
+    incSent?: number;
+    incReceived?: number;
+    incApplied?: number;
+    incDropped?: number;
+  },
+): void {
+  useChatStore.setState((prev) => ({
+    receiptDiagnostics: {
+      receiptsSent: prev.receiptDiagnostics.receiptsSent + (patch.incSent ?? 0),
+      receiptsReceived: prev.receiptDiagnostics.receiptsReceived + (patch.incReceived ?? 0),
+      receiptsApplied: prev.receiptDiagnostics.receiptsApplied + (patch.incApplied ?? 0),
+      receiptsDropped: prev.receiptDiagnostics.receiptsDropped + (patch.incDropped ?? 0),
+      lastDropReason:
+        patch.lastDropReason !== undefined
+          ? patch.lastDropReason
+          : prev.receiptDiagnostics.lastDropReason,
+    },
+  }));
+}
+
+function readPendingRequestsFromStorage(): PendingRequest[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PENDING_REQUESTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r): r is PendingRequest =>
+        Boolean(
+          r &&
+            typeof r === "object" &&
+            typeof (r as PendingRequest).senderEncryptionPubKey === "string" &&
+            typeof (r as PendingRequest).senderPubKey === "string",
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistPendingRequests(requests: PendingRequest[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PENDING_REQUESTS_STORAGE_KEY, JSON.stringify(requests));
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
+      ch.postMessage({ type: "pending_requests_updated", count: requests.length });
+      ch.close();
+    }
+  } catch {
+    // Ignore storage or BroadcastChannel errors.
+  }
+}
 
 function readAcceptedPeers(): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -424,7 +500,15 @@ async function emitReceiptForMessage(
   status: "delivered" | "read",
 ): Promise<void> {
   if (isSandboxChat(chat) || chat.kind !== "direct") return;
-  if (status === "read" && !useSettingsStore.getState().readReceipts) return;
+  // Presence-oracle guard: never leak delivery/read timing to blocked or unaccepted peers.
+  const fullChat = useChatStore.getState().chats.find((c) => c.id === chat.id);
+  if (fullChat?.blocked || fullChat?.requestStatus === "pending") {
+    return;
+  }
+  // Default readReceipts strictly to true if undefined in persisted settings.
+  if (status === "read" && useSettingsStore.getState().readReceipts === false) {
+    return;
+  }
   const dedupeKey = `${status}:${messageId}`;
   if (sentReceiptKeys.has(dedupeKey)) return;
   const { identity } = useVaultStore.getState();
@@ -432,6 +516,16 @@ async function emitReceiptForMessage(
   const routeKey = chat.peerSigningPubKey || chat.recipientPubKey;
   const routeKeyBytes = routeKey ? tryDecode32ByteKey(routeKey) : null;
   if (!routeKeyBytes) return;
+
+  if (!useChatStore.getState().isRelayConnected) {
+    if (!pendingReceiptsQueue.some((q) => q.messageId === messageId && q.status === status)) {
+      pendingReceiptsQueue.push({ chat, messageId, status });
+      if (pendingReceiptsQueue.length > 200) pendingReceiptsQueue.shift();
+    }
+    routeKeyBytes.fill(0);
+    return;
+  }
+
   sentReceiptKeys.add(dedupeKey);
   if (sentReceiptKeys.size > 5000) {
     const oldest = sentReceiptKeys.values().next().value;
@@ -445,10 +539,22 @@ async function emitReceiptForMessage(
       routeKeyBytes,
     );
     await transportManager.sendReceipt(receipt);
+    bumpReceiptDiag({ incSent: 1 });
   } catch {
     sentReceiptKeys.delete(dedupeKey);
+    if (!pendingReceiptsQueue.some((q) => q.messageId === messageId && q.status === status)) {
+      pendingReceiptsQueue.push({ chat, messageId, status });
+    }
   } finally {
     routeKeyBytes.fill(0);
+  }
+}
+
+async function flushPendingReceiptsQueue(): Promise<void> {
+  if (!useChatStore.getState().isRelayConnected || pendingReceiptsQueue.length === 0) return;
+  const items = pendingReceiptsQueue.splice(0, pendingReceiptsQueue.length);
+  for (const item of items) {
+    await emitReceiptForMessage(item.chat, item.messageId, item.status);
   }
 }
 
@@ -485,24 +591,36 @@ async function flushReadReceiptsForChat(chatId: string): Promise<void> {
 }
 
 async function handleIncomingReceipt(receipt: SignedReceipt): Promise<void> {
-  if (!hasDeviceKeys()) return;
+  bumpReceiptDiag({ incReceived: 1 });
+  if (!hasDeviceKeys()) {
+    bumpReceiptDiag({ incDropped: 1, lastDropReason: "vault_locked" });
+    return;
+  }
   const state = useChatStore.getState();
   const matchedChat = state.chats.find(
     (c) =>
       c.peerSigningPubKey === receipt.senderPubKey ||
       c.recipientPubKey === receipt.senderEncryptionPubKey,
   );
-  if (!matchedChat) return;
+  if (!matchedChat) {
+    bumpReceiptDiag({ incDropped: 1, lastDropReason: "unknown_chat" });
+    return;
+  }
 
   markPeerAccepted(matchedChat.recipientPubKey, matchedChat.peerSigningPubKey, receipt.senderPubKey);
 
   const list = state.messagesMap[matchedChat.id] || [];
   const target = list.find((m) => m.id === receipt.messageId && m.outgoing);
-  if (!target) return;
+  if (!target) {
+    bumpReceiptDiag({ incDropped: 1, lastDropReason: "unknown_msg" });
+    return;
+  }
 
   const nextStatus = advanceMessageStatus(target.status, receipt.status);
   const needsChatAccept = matchedChat.requestStatus !== "accepted";
-  if (nextStatus === target.status && !needsChatAccept) return;
+  if (nextStatus === target.status && !needsChatAccept) {
+    return;
+  }
 
   const updatedMsg = {
     ...target,
@@ -524,6 +642,7 @@ async function handleIncomingReceipt(receipt: SignedReceipt): Promise<void> {
       ),
     },
   }));
+  bumpReceiptDiag({ incApplied: 1 });
 
   await initVaultSqlite().catch(() => {});
   await sqliteStore.saveMessage(updatedMsg as any).catch(() => {});
@@ -594,11 +713,12 @@ async function storeDecryptedIncomingMessage(
   });
 
   if (inserted) {
+    // Emit delivered receipt immediately regardless of active route or tab visibility.
     void emitReceiptForMessage(updatedChat, packet.id, "delivered");
     if (visibleAndFocused) {
       void emitReceiptForMessage(updatedChat, packet.id, "read");
     } else if (typeof window !== "undefined") {
-      // Trigger browser notification + toast + subtle chime when unfocused or different chat.
+      // Trigger browser notification + toast + subtle chime when unfocused or different thread.
       const settings = useSettingsStore.getState();
       const showPreview = !settings.hideNotificationPreviews;
       if (!updatedChat.mutedForever && !(updatedChat.mutedUntil && updatedChat.mutedUntil > Date.now())) {
@@ -617,6 +737,7 @@ async function storeDecryptedIncomingMessage(
               chatId: updatedChat.id,
               playSound: settings.notificationSounds,
               enabled: settings.notificationsEnabled,
+              isDifferentThread: !isActive,
             }),
           )
           .catch(() => {});
@@ -657,15 +778,49 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
     (c) => Boolean(c.peerSigningPubKey) && c.peerSigningPubKey === packet.senderPubKey,
   );
 
-  // Enforce strict identity key pinning: reject spoofed encryption/signing key mismatches.
+  // Enforce strict identity key pinning: pause silent acceptance and flag keyChangeWarning.
   if (
     byEnc &&
     byEnc.peerSigningPubKey &&
     byEnc.peerSigningPubKey !== packet.senderPubKey
   ) {
+    const flagged: ChatSummary = {
+      ...byEnc,
+      keyChangeWarning: {
+        newSigningPubKey: packet.senderPubKey,
+        newEncryptionPubKey: packet.senderEncryptionPubKey,
+        detectedAt: Date.now(),
+      },
+    };
+    useChatStore.setState((prev) => ({
+      chats: prev.chats.map((c) => (c.id === byEnc.id ? flagged : c)),
+    }));
+    void sqliteStore.saveChat(flagged).catch(() => {});
+    useChatStore.getState().showToast({
+      id: `key-mismatch-${byEnc.id}`,
+      message: `Security key changed for ${byEnc.alias}. Verify their fingerprint before continuing.`,
+      type: "warning",
+    });
     return;
   }
   if (bySign && bySign.recipientPubKey !== packet.senderEncryptionPubKey) {
+    const flagged: ChatSummary = {
+      ...bySign,
+      keyChangeWarning: {
+        newSigningPubKey: packet.senderPubKey,
+        newEncryptionPubKey: packet.senderEncryptionPubKey,
+        detectedAt: Date.now(),
+      },
+    };
+    useChatStore.setState((prev) => ({
+      chats: prev.chats.map((c) => (c.id === bySign.id ? flagged : c)),
+    }));
+    void sqliteStore.saveChat(flagged).catch(() => {});
+    useChatStore.getState().showToast({
+      id: `key-mismatch-${bySign.id}`,
+      message: `Security key changed for ${bySign.alias}. Verify their fingerprint before continuing.`,
+      type: "warning",
+    });
     return;
   }
   if (byEnc && bySign && byEnc.id !== bySign.id) {
@@ -675,6 +830,8 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
   const matchedChat = byEnc ?? bySign;
 
   if (!matchedChat) {
+    let isBrandNewRequest = false;
+    let nextRequestsSnapshot: PendingRequest[] | null = null;
     useChatStore.setState((prev) => {
       const existingIndex = prev.pendingRequests.findIndex(
         (r) =>
@@ -696,21 +853,50 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
           ...existingReq,
           packets: [...prevPackets, packet].slice(-50),
         };
+        nextRequestsSnapshot = nextRequests;
         return { pendingRequests: nextRequests };
       }
-      return {
-        pendingRequests: [
-          ...prev.pendingRequests,
-          {
-            senderEncryptionPubKey: packet.senderEncryptionPubKey,
-            senderPubKey: packet.senderPubKey,
-            packet,
-            packets: [packet],
-            receivedAt: packet.envelope.timestamp || Date.now(),
-          },
-        ],
-      };
+      isBrandNewRequest = true;
+      const nextRequests = [
+        ...prev.pendingRequests,
+        {
+          senderEncryptionPubKey: packet.senderEncryptionPubKey,
+          senderPubKey: packet.senderPubKey,
+          packet,
+          packets: [packet],
+          receivedAt: packet.envelope.timestamp || Date.now(),
+        },
+      ];
+      nextRequestsSnapshot = nextRequests;
+      return { pendingRequests: nextRequests };
     });
+
+    if (nextRequestsSnapshot) {
+      persistPendingRequests(nextRequestsSnapshot);
+    }
+
+    if (isBrandNewRequest && typeof window !== "undefined") {
+      const settings = useSettingsStore.getState();
+      useChatStore.getState().showToast({
+        id: `req-${packet.senderPubKey.slice(0, 12)}`,
+        message: "New contact request received",
+        type: "info",
+      });
+      void import("../lib/notifications")
+        .then((mod) =>
+          mod.notifyIncomingMessage({
+            senderAlias: "UQZERA",
+            preview: settings.hideNotificationPreviews
+              ? undefined
+              : "New contact request received",
+            route: "/chats?view=add-person",
+            playSound: settings.notificationSounds,
+            enabled: settings.notificationsEnabled,
+            isDifferentThread: true,
+          }),
+        )
+        .catch(() => {});
+    }
     return;
   }
 
@@ -777,13 +963,19 @@ function startTransportIfReady(): void {
           isRelayConnected: status === "connected",
           transportError: status === "connected" ? null : state.transportError,
         }));
+        if (status === "connected") {
+          void flushPendingReceiptsQueue();
+          const activeId = useChatStore.getState().activeChatId;
+          if (activeId) {
+            void flushReadReceiptsForChat(activeId);
+          }
+        }
       },
       onError: (error) => {
-        useChatStore.setState({
-          relayStatus: "error",
-          isRelayConnected: false,
+        useChatStore.setState((state) => ({
+          relayStatus: state.isRelayConnected ? state.relayStatus : "error",
           transportError: error.message,
-        });
+        }));
       },
     },
     identity.signingPrivateKey,
@@ -834,6 +1026,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   isRelayConnected: false,
   relayStatus: "disconnected",
   transportError: null,
+  receiptDiagnostics: {
+    receiptsSent: 0,
+    receiptsReceived: 0,
+    receiptsApplied: 0,
+    receiptsDropped: 0,
+    lastDropReason: null,
+  },
   typingByChat: {},
   peerTypingByChat: {},
   isLoading: false,
@@ -927,13 +1126,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
         };
 
     await sqliteStore.saveChat(targetChat);
+    const remainingRequests = get().pendingRequests.filter(
+      (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
+    );
+    persistPendingRequests(remainingRequests);
     set((state) => ({
       chats: existingChat
         ? state.chats.map((c) => (c.id === targetChat.id ? targetChat : c))
         : [...state.chats, targetChat],
-      pendingRequests: state.pendingRequests.filter(
-        (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
-      ),
+      pendingRequests: remainingRequests,
       isLoading: false,
     }));
 
@@ -959,11 +1160,42 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
   dismissPendingRequest: (senderKey) => {
+    const remaining = get().pendingRequests.filter(
+      (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
+    );
+    persistPendingRequests(remaining);
+    set({ pendingRequests: remaining });
+  },
+  syncPendingRequestsFromStorage: () => {
+    const stored = readPendingRequestsFromStorage();
+    set({ pendingRequests: stored });
+  },
+  confirmPeerKeyChange: async (chatId) => {
+    const chat = get().chats.find((c) => c.id === chatId);
+    if (!chat || !chat.keyChangeWarning) return;
+    const { newSigningPubKey, newEncryptionPubKey } = chat.keyChangeWarning;
+    const updated: ChatSummary = {
+      ...chat,
+      recipientPubKey: newEncryptionPubKey,
+      peerSigningPubKey: newSigningPubKey,
+      keyChangeWarning: undefined,
+    };
     set((state) => ({
-      pendingRequests: state.pendingRequests.filter(
-        (r) => r.senderPubKey !== senderKey && r.senderEncryptionPubKey !== senderKey,
-      ),
+      chats: state.chats.map((c) => (c.id === chatId ? updated : c)),
     }));
+    await initVaultSqlite().catch(() => {});
+    await sqliteStore.saveChat(updated).catch(() => {});
+  },
+  setDraftText: (chatId, draft) => {
+    const chat = get().chats.find((c) => c.id === chatId);
+    if (!chat) return;
+    const nextDraft = draft.length > 0 ? draft : undefined;
+    if (chat.draftText === nextDraft) return;
+    const updated: ChatSummary = { ...chat, draftText: nextDraft };
+    set((state) => ({
+      chats: state.chats.map((c) => (c.id === chatId ? updated : c)),
+    }));
+    void sqliteStore.saveChat(updated).catch(() => {});
   },
   setRelayStatus: (status) =>
     set({ relayStatus: status, isRelayConnected: status === "connected" }),
@@ -1032,7 +1264,37 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return c;
       });
 
-      set({ chats: hydratedChats, messagesMap, notes, searchQuery: "", isLoading: false, error: null });
+      // Restore persisted pending requests not already present in chats.
+      const storedRequests = readPendingRequestsFromStorage().filter(
+        (r) =>
+          !hydratedChats.some(
+            (c) =>
+              c.recipientPubKey === r.senderEncryptionPubKey ||
+              (Boolean(c.peerSigningPubKey) && c.peerSigningPubKey === r.senderPubKey),
+          ),
+      );
+      const mergedRequests = [...get().pendingRequests];
+      for (const req of storedRequests) {
+        if (
+          !mergedRequests.some(
+            (existing) =>
+              existing.senderPubKey === req.senderPubKey ||
+              existing.senderEncryptionPubKey === req.senderEncryptionPubKey,
+          )
+        ) {
+          mergedRequests.push(req);
+        }
+      }
+
+      set({
+        chats: hydratedChats,
+        messagesMap,
+        pendingRequests: mergedRequests,
+        notes,
+        searchQuery: "",
+        isLoading: false,
+        error: null,
+      });
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : "Failed to load chats",

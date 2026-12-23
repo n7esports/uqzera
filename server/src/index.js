@@ -10,38 +10,41 @@ import { pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 
 const PORT = Number(process.env.PORT) || 8080;
-const MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_MESSAGES_PER_ROUTE = 500;
+const MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_MESSAGES_PER_ROUTE = 200;
 const MAX_QUEUES = 100_000;
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_FRAME_BYTES = MAX_REQUEST_BYTES + 64 * 1024;
 
-// Global memory budget (C4/H2): the per-route cap alone still allowed a single
-// peer to allocate hundreds of GB across many routes. Queued payloads are
-// counted against a server-wide budget and refused once it is exhausted.
-const MAX_QUEUED_BYTES = 256 * 1024 * 1024;
+// Global memory budget (C4/H2): 128 MB cap with LRU eviction so Render cannot OOM.
+const MAX_QUEUED_BYTES = 128 * 1024 * 1024;
 
-// Connection + rate limits (C4/H1). "Open relay" is not an acceptable default
-// for a private messenger, so limits are on by default and the server refuses
-// to start if it would be configured with no limits at all.
+// Connection + multi-tier rate limits (C4/H1).
 const DEFAULT_MAX_CONNECTIONS = 500;
+const MAX_WS_PER_IP = 15;
 const DEFAULT_RELAY_RATE_LIMIT = 60;
 const DEFAULT_RELAY_RATE_WINDOW_MS = 10_000;
 const RELAY_RATE_MAX_ENTRIES = 10_000;
-// Per-IP limiter for the relay endpoints: max 30 requests per minute.
 const IP_RATE_LIMIT = 30;
+const WS_IP_RATE_LIMIT = 180;
+const PUBKEY_FRAME_LIMIT = 60;
+const PUBKEY_FRAME_WINDOW_MS = 10_000;
+const RECIPIENT_INGRESS_LIMIT = 100;
 const IP_RATE_WINDOW_MS = 60_000;
 const MAX_ROUTES_PER_CONNECTION = 64;
 const WS_PING_INTERVAL_MS = 30_000;
 const WS_PING_TIMEOUT_MS = 10_000;
+const WS_AUTH_TIMEOUT_MS = 5_000;
+const WS_MAX_BUFFERED_BYTES = 1_048_576;
+const TARPIT_FAILURE_THRESHOLD = 10;
+const TARPIT_WINDOW_MS = 60_000;
+const TARPIT_DURATION_MS = 15 * 60 * 1000;
 
 // Optional relay auth token (C4). When UQZERA_RELAY_TOKEN is set, every publish,
-// subscribe, and receipt must carry a matching token. Without it the relay is
-// anonymous — same-trust endpoints only — which is why rate limiting and the
-// connection cap are enforced regardless.
-// NOTE: UQZERA_RELAY_TOKEN must be set in production; without it the relay
-// accepts anonymous requests (local dev only).
+// subscribe, and receipt must carry a matching token. Supports UQZERA_RELAY_TOKEN_PREVIOUS
+// for zero-downtime secret rotation.
 const RELAY_TOKEN = process.env.UQZERA_RELAY_TOKEN?.trim() || null;
+const RELAY_TOKEN_PREVIOUS = process.env.UQZERA_RELAY_TOKEN_PREVIOUS?.trim() || null;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "http://localhost:3000",
@@ -60,17 +63,11 @@ const allowedOrigins = new Set([
     .filter(Boolean),
 ]);
 
-// Canonical 32-byte public key: 44 standard-base64 chars ending in a single
-// "=" (32 bytes -> ceil(32/3)*4 = 44 chars with one pad byte). The strict
-// 32-byte length and canonical round-trip are enforced in validPublicKey
-// itself; this gates character set and shape only.
+// Canonical 32-byte public key: 44 standard-base64 chars ending in a single "=".
 const PUBLIC_KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
-// NEW-11: base64url form of a 32-byte key — same alphabet as queue ids but
-// exactly 43 chars with no '=' padding (32 bytes -> 43 full chars + 1 leftover
-// nibble, which base64url encodes without the trailing '=').
+// Base64url form of a 32-byte key: 43 chars with no '=' padding.
 const PUBLIC_KEY_URL_RE = /^[A-Za-z0-9_-]{43}$/;
-// Queue ids are minted here as randomBytes(16).toString("base64url"):
-// base64url alphabet, no padding, exactly 22 chars.
+// Queue ids are minted here as randomBytes(16).toString("base64url") (22 chars).
 const QUEUE_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const CONTROL_TIMESTAMP_WINDOW_MS = 300_000;
@@ -81,6 +78,9 @@ const queues = new Map();
 const routes = new Map();
 const subscribers = new Map();
 const relayRateLimits = new Map();
+const ipSocketCounts = new Map();
+const ipAuthFailures = new Map();
+const tarpittedIps = new Map();
 const seenControlFrames = new Map();
 let queuedBytes = 0;
 // F-19/F-21: the legacy queue API (create/push/pull, `queues` map) is counted
@@ -323,18 +323,59 @@ function validPacket(packet) {
   return true;
 }
 
-function isAuthorizedRelayRequest(request) {
-  if (!RELAY_TOKEN) return true;
-  const token = request?.authToken;
-  if (typeof token !== "string") return false;
+function stripPrototypeKeys(value) {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(stripPrototypeKeys);
+  const clean = Object.create(null);
+  for (const key of Object.keys(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
+    clean[key] = stripPrototypeKeys(value[key]);
+  }
+  return clean;
+}
 
-  // Accept short-lived HMAC tokens minted by /api/relay/token (`v1.<expMs>.<nonce>.<sig>`).
+function isIpTarpitted(ip, now = Date.now()) {
+  const until = tarpittedIps.get(ip);
+  if (until === undefined) return false;
+  if (until <= now) {
+    tarpittedIps.delete(ip);
+    return false;
+  }
+  return true;
+}
+
+function recordAuthFailure(ip, now = Date.now()) {
+  let bucket = ipAuthFailures.get(ip);
+  if (!bucket || now - bucket.windowStart >= TARPIT_WINDOW_MS) {
+    bucket = { count: 0, windowStart: now };
+    ipAuthFailures.set(ip, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count >= TARPIT_FAILURE_THRESHOLD) {
+    tarpittedIps.set(ip, now + TARPIT_DURATION_MS);
+    ipAuthFailures.delete(ip);
+    securityLog("ip_tarpitted", { durationMs: TARPIT_DURATION_MS });
+    return true;
+  }
+  return false;
+}
+
+function resetSecurityState() {
+  ipAuthFailures.clear();
+  tarpittedIps.clear();
+  ipSocketCounts.clear();
+}
+
+function verifyTokenAgainstSecret(token, secret) {
+  if (!secret) return false;
   const match = SHORT_LIVED_TOKEN_RE.exec(token);
   if (match) {
     const expiresAt = Number(match[1]);
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
     const payload = `v1.${match[1]}.${match[2]}`;
-    const expectedSig = createHmac("sha256", RELAY_TOKEN).update(payload).digest();
+    const expectedSig = createHmac("sha256", secret).update(payload).digest();
     const suppliedSig = Buffer.from(match[3], "base64url");
     if (
       suppliedSig.length !== expectedSig.length ||
@@ -344,15 +385,30 @@ function isAuthorizedRelayRequest(request) {
     }
     return timingSafeEqual(suppliedSig, expectedSig);
   }
-
   const supplied = Buffer.from(token, "utf8");
-  const expected = Buffer.from(RELAY_TOKEN, "utf8");
+  const expected = Buffer.from(secret, "utf8");
   if (supplied.length !== expected.length) return false;
-  // Constant-time comparison so a caller cannot enumerate the token byte by byte.
   return timingSafeEqual(supplied, expected);
 }
 
+function isAuthorizedRelayRequest(
+  request,
+  activeSecret = RELAY_TOKEN,
+  previousSecret = RELAY_TOKEN_PREVIOUS,
+) {
+  if (!activeSecret && !previousSecret) return true;
+  const token = request?.authToken;
+  if (typeof token !== "string") return false;
+  if (activeSecret && verifyTokenAgainstSecret(token, activeSecret)) return true;
+  if (previousSecret && verifyTokenAgainstSecret(token, previousSecret)) return true;
+  return false;
+}
+
 function pushRoute(route, id, message) {
+  // Per-recipient offline queue ingress cap (100/min)
+  if (!checkIpRateLimit(`route:${route}`, RECIPIENT_INGRESS_LIMIT).allowed) {
+    return false;
+  }
   let pending = routes.get(route);
   if (!pending) {
     if (routes.size >= MAX_QUEUES) return false;
@@ -360,9 +416,27 @@ function pushRoute(route, id, message) {
     routes.set(route, pending);
   }
   if (pending.some((entry) => entry.id === id)) return true;
-  if (pending.length >= MAX_MESSAGES_PER_ROUTE) return false;
+  // LRU eviction when per-route cap (200) is reached
+  while (pending.length >= MAX_MESSAGES_PER_ROUTE) {
+    const evicted = pending.shift();
+    if (evicted) removeQueuedBytes([evicted]);
+  }
   const entry = { id, message, createdAt: Date.now() };
   const entryBytes = queueEntryBytes(entry);
+  if (entryBytes > MAX_QUEUED_BYTES) return false;
+  // Global 128 MB RAM cap with LRU eviction across oldest routes
+  while (queuedBytes + entryBytes > MAX_QUEUED_BYTES && routes.size > 0) {
+    const oldestRouteKey = routes.keys().next().value;
+    if (oldestRouteKey === undefined) break;
+    const oldestList = routes.get(oldestRouteKey);
+    if (oldestList && oldestList.length > 0) {
+      const evicted = oldestList.shift();
+      if (evicted) removeQueuedBytes([evicted]);
+      if (oldestList.length === 0) routes.delete(oldestRouteKey);
+    } else {
+      routes.delete(oldestRouteKey);
+    }
+  }
   if (queuedBytes + entryBytes > MAX_QUEUED_BYTES) return false;
   queuedBytes += entryBytes;
   pending.push(entry);
@@ -727,21 +801,45 @@ const wss = new WebSocketServer({
 wss.on("connection", (socket, request) => {
   const clientIp = clientAddress(request?.socket);
 
+  if (isIpTarpitted(clientIp)) {
+    securityLog("connection_rejected", { reason: "tarpitted" });
+    socket.close(1008, "Temporarily blocked");
+    return;
+  }
+
+  const currentIpSockets = (ipSocketCounts.get(clientIp) ?? 0) + 1;
+  if (currentIpSockets > MAX_WS_PER_IP) {
+    securityLog("connection_rejected", { reason: "ip_connection_limit" });
+    socket.close(1013, "Per-IP connection limit reached");
+    return;
+  }
+  ipSocketCounts.set(clientIp, currentIpSockets);
+
   // H1: hard cap on concurrent connections.
   liveConnections += 1;
   if (liveConnections > MAX_CONNECTIONS) {
-    securityLog("connection_rejected", { clientIp, reason: "connection_limit" });
+    securityLog("connection_rejected", { reason: "connection_limit" });
     socket.close(1013, "Connection limit reached");
     return;
   }
 
-  // M4: heartbeat so dead/zombie sockets are reaped instead of held open.
+  // Disconnect sockets that do not authenticate/send a valid frame within 5s.
+  let authenticated = false;
+  const authTimer = setTimeout(() => {
+    if (!authenticated && socket.readyState === WebSocket.OPEN) {
+      securityLog("ws_auth_timeout", { timeoutMs: WS_AUTH_TIMEOUT_MS });
+      socket.close(1008, "Authentication timeout");
+    }
+  }, WS_AUTH_TIMEOUT_MS);
+  authTimer.unref?.();
+
+  // M4: heartbeat + slow-reader 1MB backpressure guard.
   let alive = true;
   socket.on("pong", () => {
     alive = true;
   });
   const pingTimer = setInterval(() => {
-    if (alive === false) {
+    if (alive === false || socket.bufferedAmount > WS_MAX_BUFFERED_BYTES) {
       socket.terminate();
       return;
     }
@@ -752,9 +850,7 @@ wss.on("connection", (socket, request) => {
 
   const connectedRoutes = new Set();
 
-  // Per-connection message rate limit (C4/H2). A sliding window of recent
-  // event timestamps so a burst cannot straddle a reset boundary and exceed
-  // the intended rate.
+  // Per-connection message rate limit (C4/H2).
   const recentEvents = [];
   const allowMessage = () => {
     const now = Date.now();
@@ -767,25 +863,43 @@ wss.on("connection", (socket, request) => {
   };
 
   socket.on("message", (message) => {
-    // Per-IP rate limit on relay traffic: max 30 requests/minute/IP.
-    if (!checkIpRateLimit(`ws:${clientIp}`).allowed) {
-      securityLog("rate_limited", { clientIp, transport: "websocket_ip_limit" });
+    if (isIpTarpitted(clientIp)) {
+      socket.close(1008, "Temporarily blocked");
+      return;
+    }
+    if (!checkIpRateLimit(`ws:${clientIp}`, WS_IP_RATE_LIMIT).allowed) {
+      securityLog("rate_limited", { transport: "websocket_ip_limit" });
       send(socket, { status: "error", message: "Too many relay requests" });
       return;
     }
     if (!allowMessage()) {
-      securityLog("rate_limited", { clientIp, transport: "websocket" });
+      securityLog("rate_limited", { transport: "websocket" });
       send(socket, { status: "error", message: "Too many relay requests" });
       return;
     }
 
     let parsed;
     try {
-      parsed = JSON.parse(message.toString());
+      parsed = stripPrototypeKeys(JSON.parse(message.toString()));
     } catch {
+      recordAuthFailure(clientIp);
       send(socket, { status: "error", message: "Invalid request format" });
       return;
     }
+
+    const pubKeyForLimit =
+      parsed && typeof parsed === "object"
+        ? parsed.recipientPubKey || parsed.senderPubKey || parsed.packet?.senderPubKey
+        : null;
+    if (
+      typeof pubKeyForLimit === "string" &&
+      !checkIpRateLimit(`pk:${pubKeyForLimit}`, PUBKEY_FRAME_LIMIT, PUBKEY_FRAME_WINDOW_MS).allowed
+    ) {
+      securityLog("rate_limited", { transport: "pubkey_limit" });
+      send(socket, { status: "error", message: "Too many relay requests" });
+      return;
+    }
+
     const isSubscribe =
       parsed &&
       typeof parsed === "object" &&
@@ -803,8 +917,18 @@ wss.on("connection", (socket, request) => {
     processRelayRequest(
       parsed,
       (response) => {
-        if (isSubscribe && response?.status === "ok") {
-          connectedRoutes.add(parsed.recipientPubKey);
+        if (response?.status === "ok") {
+          authenticated = true;
+          clearTimeout(authTimer);
+          if (isSubscribe) {
+            connectedRoutes.add(parsed.recipientPubKey);
+          }
+        } else if (
+          response?.status === "error" &&
+          (response.message === "Relay authentication failed" ||
+            response.message === "Invalid route signature")
+        ) {
+          recordAuthFailure(clientIp);
         }
         send(socket, response);
       },
@@ -814,9 +938,13 @@ wss.on("connection", (socket, request) => {
 
   const cleanupSocket = () => {
     clearInterval(pingTimer);
+    clearTimeout(authTimer);
     if (socket._UQZERAClosed) return;
     socket._UQZERAClosed = true;
     liveConnections -= 1;
+    const nextCount = (ipSocketCounts.get(clientIp) ?? 1) - 1;
+    if (nextCount <= 0) ipSocketCounts.delete(clientIp);
+    else ipSocketCounts.set(clientIp, nextCount);
     for (const route of connectedRoutes) {
       const connected = subscribers.get(route);
       connected?.delete(socket);
@@ -846,6 +974,10 @@ export {
   isAuthorizedRelayRequest,
   isAllowedOrigin,
   assertProductionStartupConfig,
+  stripPrototypeKeys,
+  isIpTarpitted,
+  recordAuthFailure,
+  resetSecurityState,
 };
 
 // Only bind the port when executed directly (node src/index.js), not when

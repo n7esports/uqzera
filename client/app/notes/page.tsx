@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import IconRail from "../../components/shell/IconRail";
 import MobileBottomBar from "../../components/shell/MobileBottomBar";
-import { startChatServices, stopChatServices, useChatStore } from "../../store/useChatStore";
+import { startChatServices, useChatStore } from "../../store/useChatStore";
 
 const PREFETCH_ROUTES = ["/chats", "/notes", "/settings"] as const;
 
@@ -45,9 +45,6 @@ export default function NotesPage() {
     void startChatServices();
     setActiveChat("private-notes");
     setGuideActive(false);
-    return () => {
-      stopChatServices();
-    };
   }, [setActiveChat, setGuideActive]);
 
   useEffect(() => {

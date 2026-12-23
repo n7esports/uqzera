@@ -24,6 +24,8 @@ import Appearance from "./settings/Appearance";
 import Notifications from "./settings/Notifications";
 import StorageBackupSettings from "./settings/StorageBackupSettings";
 import LinkedDevices from "./settings/LinkedDevices";
+import NetworkRelay from "./settings/NetworkRelay";
+import ChatsSettings from "./settings/ChatsSettings";
 import { useChatStore } from "../store/useChatStore";
 
 export type SettingsSection =
@@ -33,6 +35,8 @@ export type SettingsSection =
   | "storage"
   | "notifications"
   | "privacy"
+  | "network"
+  | "chat-input"
   | "terms"
   | "legal";
 
@@ -149,8 +153,16 @@ export function SettingsView({
       subtitle: "Message alerts, preview privacy, motion, shortcuts & Crypto Inspector.",
     },
     privacy: {
-      title: "Privacy",
-      subtitle: "Privacy Curtain, Quick-Hide, Stealth Tab Disguise, TTL & EXIF stripping.",
+      title: "Privacy & Lock",
+      subtitle: "App Lock PIN, Privacy Curtain, Quick-Hide, Stealth Tab Disguise, TTL & EXIF stripping.",
+    },
+    network: {
+      title: "Network & Relay",
+      subtitle: "Custom blind relay endpoint, PoP identity fingerprint, RTT sparkline & receipt diagnostics.",
+    },
+    "chat-input": {
+      title: "Chat & Input",
+      subtitle: "Send key behavior, safe inline Markdown, spellcheck, link confirmation & verified badges.",
     },
     terms: {
       title: "Terms & Conditions",
@@ -183,7 +195,7 @@ export function SettingsView({
             </button>
           )}
           <div className="min-w-0">
-            <h1 className="truncate text-xl font-semibold text-[var(--text-primary)]">
+            <h1 className="text-lg sm:text-xl font-semibold leading-snug text-[var(--text-primary)]">
               {meta.title}
             </h1>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
@@ -193,7 +205,7 @@ export function SettingsView({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {section !== "account" && onSelectSection && (
+          {section !== "account" && onSelectSection && !onBack && (
             <button
               type="button"
               data-testid="settings-header-qr"
@@ -205,7 +217,7 @@ export function SettingsView({
               <QrCode className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
-          {onClose && (
+          {onClose && !onBack && (
             <button
               type="button"
               onClick={onClose}
@@ -231,6 +243,8 @@ export function SettingsView({
         {section === "storage" && <StorageBackupSettings />}
         {section === "notifications" && <Notifications />}
         {section === "privacy" && <Privacy />}
+        {section === "network" && <NetworkRelay />}
+        {section === "chat-input" && <ChatsSettings />}
         {section === "terms" && (
           <div className="space-y-4">
             <TermsContent />

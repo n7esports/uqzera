@@ -21,6 +21,8 @@ import {
   exportPortableBackup,
   importPortableBackup,
 } from "../../lib/portableBackup";
+import { encryptBackupPayload } from "../../lib/encryptedBackup";
+import { PressHoldButton } from "../motion/MotionPrimitives";
 import * as sqliteStore from "../../lib/sqliteStore";
 
 const PURGE_OPTIONS: { value: AutoPurgeDays; label: string }[] = [
@@ -122,14 +124,22 @@ export default function StorageBackupSettings() {
   }, [usageBytes, quotaBytes]);
 
   const handleClearMediaCache = async () => {
+    const prevUsage = usageBytes;
     try {
       if (typeof window !== "undefined" && "caches" in window) {
         const keys = await window.caches.keys();
-        await Promise.all(keys.map((k) => window.caches.delete(k)));
+        const mediaKeys = keys.filter((k) => !k.startsWith("UQZERA-shell-"));
+        await Promise.all(mediaKeys.map((k) => window.caches.delete(k)));
       }
       setConfirmClearCache(false);
       setCacheStatus("Browser media cache cleared.");
-      await refreshStorageEstimate();
+      if (typeof navigator !== "undefined" && navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        const nextUsage = est.usage ?? 0;
+        // Avoid Chromium lazy-GC journal spike displaying a higher number right after clearing
+        setUsageBytes(prevUsage > 0 ? Math.min(prevUsage, nextUsage) : nextUsage);
+        setQuotaBytes(est.quota ?? quotaBytes);
+      }
       showToast?.({
         id: "media-cache-cleared",
         message: "Media cache cleared",
@@ -344,7 +354,7 @@ export default function StorageBackupSettings() {
             type="password"
             value={backupPassphrase}
             onChange={(e) => setBackupPassphrase(e.target.value)}
-            placeholder="Leave empty for plain .uqz.json or enter passphrase for AES-GCM"
+            placeholder="Optional passphrase (.uqz.enc)"
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent)]"
           />
         </div>
@@ -358,7 +368,7 @@ export default function StorageBackupSettings() {
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Export .uqz.json
+            {backupPassphrase.trim().length > 0 ? "Export .uqz.enc" : "Export .uqz.json"}
           </button>
 
           <button
@@ -458,8 +468,8 @@ export default function StorageBackupSettings() {
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--text-secondary)]">Ping Latency</span>
-            <span className="text-[var(--text-primary)]">
-              {pingMs !== null ? `${pingMs} ms` : "—"}
+            <span className="text-[var(--text-primary)] tabular-nums">
+              {pingMs !== null ? `${pingMs} ms` : "N/A"}
             </span>
           </div>
           <div className="border-t border-[var(--border)] pt-2 space-y-1.5">
@@ -482,6 +492,153 @@ export default function StorageBackupSettings() {
           </div>
         </div>
       </section>
+
+      <PersistentStorageAndWipeCard />
     </div>
+  );
+}
+
+function PersistentStorageAndWipeCard() {
+  const [persisted, setPersisted] = useState<boolean | null>(null);
+  const [encPassphrase, setEncPassphrase] = useState("");
+  const [encStatus, setEncStatus] = useState<string | null>(null);
+  const [wipeStatus, setWipeStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && navigator.storage?.persisted) {
+      void navigator.storage.persisted().then(setPersisted).catch(() => setPersisted(null));
+    }
+  }, []);
+
+  const handleRequestPersist = async () => {
+    if (typeof navigator === "undefined" || !navigator.storage?.persist) return;
+    try {
+      const granted = await navigator.storage.persist();
+      setPersisted(granted);
+    } catch {
+      setPersisted(false);
+    }
+  };
+
+  const handleExportEncrypted = async () => {
+    setEncStatus(null);
+    try {
+      const chats = useChatStore.getState().chats;
+      const notes = useChatStore.getState().notes;
+      const envelope = await encryptBackupPayload(
+        { exportedAt: Date.now(), chats, notes },
+        encPassphrase,
+      );
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `uqzera-backup-${new Date().toISOString().slice(0, 10)}.uqz.enc`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setEncPassphrase("");
+      setEncStatus("Encrypted .uqz.enc backup downloaded.");
+    } catch (err) {
+      setEncStatus(err instanceof Error ? err.message : "Encrypted backup failed.");
+    }
+  };
+
+  const handlePanicWipe = async () => {
+    setWipeStatus("Wiping local workspace...");
+    try {
+      await useVaultStore.getState().resetLocalIdentity();
+      if (typeof caches !== "undefined") {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if (typeof window !== "undefined") {
+        window.localStorage.clear();
+      }
+      setWipeStatus("Local storage, keys, and caches wiped cleanly.");
+    } catch {
+      setWipeStatus("Wipe completed with partial browser restrictions.");
+    }
+  };
+
+  return (
+    <section
+      data-testid="storage-persist-and-wipe"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-5"
+    >
+      {/* Persistent Storage Lock */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Persistent Storage Lock
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Ask the browser not to evict local encrypted IndexedDB records under storage pressure.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+            {persisted === true ? "Protected" : persisted === false ? "Best-effort" : "Unknown"}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleRequestPersist()}
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--hover)]"
+          >
+            Lock Storage
+          </button>
+        </div>
+      </div>
+
+      {/* Encrypted .uqz.enc Backup */}
+      <div className="space-y-2 border-t border-[var(--border)] pt-4">
+        <p className="text-sm font-medium text-[var(--text-primary)]">
+          Passphrase-Encrypted Backup (.uqz.enc)
+        </p>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Encrypts your local chats and notes with PBKDF2-SHA256 + AES-GCM-256 before downloading.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="password"
+            value={encPassphrase}
+            onChange={(e) => setEncPassphrase(e.target.value)}
+            placeholder="Backup passphrase (min 6 chars)"
+            aria-label="Encrypted backup passphrase"
+            className="flex-1 min-w-[200px] rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => void handleExportEncrypted()}
+            disabled={encPassphrase.length < 6}
+            className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
+          >
+            Export .uqz.enc
+          </button>
+        </div>
+        {encStatus && <p className="text-xs text-[var(--accent)]">{encStatus}</p>}
+      </div>
+
+      {/* Press-and-Hold 1.2s Panic Wipe */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
+        <div>
+          <p className="text-sm font-medium text-[var(--danger)]">
+            Panic Wipe Local Device Data
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Hold for 1.2 seconds to erase IndexedDB, local keys, caches, and localStorage. Releasing early cancels safely.
+          </p>
+        </div>
+        <PressHoldButton
+          label="Hold 1.2s to Wipe"
+          holdingLabel="Keep holding to wipe..."
+          durationMs={1200}
+          onConfirm={() => void handlePanicWipe()}
+          testId="panic-wipe-hold-btn"
+        />
+      </div>
+      {wipeStatus && <p className="text-xs text-[var(--text-secondary)]">{wipeStatus}</p>}
+    </section>
   );
 }

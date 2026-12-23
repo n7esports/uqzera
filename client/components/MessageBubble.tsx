@@ -17,6 +17,8 @@ import {
 import { useChatStore } from "../store/useChatStore";
 import { useSettingsStore, type DensityMode, type CornerMode } from "../store/useSettingsStore";
 import { type ChatMessage } from "../types/index";
+import { parseSafeMarkdown } from "../lib/safeMarkdown";
+import { applyPollVote, parsePollMessage, type PollPayload } from "../lib/slashCommands";
 import { ClockPendingIcon } from "./icons/outline/ClockPendingIcon";
 import { SingleTickSentIcon } from "./icons/outline/SingleTickSentIcon";
 import { DoubleTickReadIcon } from "./icons/outline/DoubleTickReadIcon";
@@ -36,14 +38,16 @@ function formatEphemeral(seconds: number): string {
 function TimestampClock({
   timestamp,
   ephemeralSeconds,
+  hour12 = true,
 }: {
   timestamp: number;
   ephemeralSeconds?: number;
+  hour12?: boolean;
 }) {
   const formattedTime = new Date(timestamp).toLocaleTimeString([], {
     hour: "numeric",
     minute: "2-digit",
-    hour12: true,
+    hour12,
   });
 
   if (ephemeralSeconds && ephemeralSeconds > 0) {
@@ -203,12 +207,25 @@ function MessageBubble({
   const density = useSettingsStore((s) => s.density);
   const corners = useSettingsStore((s) => s.corners);
   const monospaceKeys = useSettingsStore((s) => s.monospaceKeys);
+  const inlineMarkdown = useSettingsStore((s) => s.inlineMarkdown);
+  const timestampFormat = useSettingsStore((s) => s.timestampFormat);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuUpward, setMenuUpward] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [expandedPicker, setExpandedPicker] = useState(false);
   const [localFocused, setLocalFocused] = useState(false);
+  const [localPollOverride, setLocalPollOverride] = useState<PollPayload | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const computeMenuUpward = () => {
+    if (typeof window === "undefined" || !containerRef.current) return true;
+    const rect = containerRef.current.getBoundingClientRect();
+    const viewportH = window.innerHeight || 700;
+    const spaceBelow = viewportH - rect.bottom;
+    // Default upward whenever in lower 60% of viewport or lacking 260px clearance below
+    return rect.top > viewportH * 0.4 || spaceBelow < 260;
+  };
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
   const prevFocusedRef = useRef(isFocused);
@@ -504,13 +521,16 @@ function MessageBubble({
             </div>
           )}
 
-          {/* Compact message action menu (below bubble, Forwarding disabled/omitted) */}
+          {/* Compact message action menu (opens upward in lower 60% of viewport to avoid composer clipping) */}
           {menuOpen && (
             <div
               role="menu"
               data-menu-surface="true"
+              data-menu-direction={menuUpward ? "up" : "down"}
               onClick={(e) => e.stopPropagation()}
-              className={`uqz-pop-in absolute top-full mt-1.5 ${isMe ? "right-0" : "left-0"} z-50 w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
+              className={`uqz-pop-in absolute ${
+                menuUpward ? "bottom-full mb-1.5 origin-bottom-right" : "top-full mt-1.5 origin-top-right"
+              } ${isMe ? "right-0" : "left-0"} z-50 w-48 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border)] bg-[var(--surface)] py-1.5 shadow-[var(--shadow-menu)] text-[var(--text-primary)]`}
             >
               <button
                 type="button"
@@ -630,6 +650,7 @@ function MessageBubble({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setMenuUpward(computeMenuUpward());
                     setMenuOpen((o) => !o);
                     setPickerOpen(false);
                     setExpandedPicker(false);
@@ -653,13 +674,115 @@ function MessageBubble({
               </div>
             )}
 
-            <p
-              className={`whitespace-pre-wrap break-words pr-5 leading-relaxed ${
-                isMe ? "text-[var(--bubble-out-text)]" : "text-[var(--text-primary)]"
-              } ${monospaceKeys ? "font-mono" : ""}`}
-            >
-              {message.content}
-            </p>
+            {(() => {
+              const parsedPoll = localPollOverride ?? parsePollMessage(message.content);
+              if (parsedPoll) {
+                const voteValues = Object.values(parsedPoll.votes);
+                const totalVotes = voteValues.length;
+                const myVote = parsedPoll.votes.me;
+                return (
+                  <div
+                    data-testid="poll-card"
+                    className="min-w-[220px] max-w-[320px] pr-5 space-y-2"
+                  >
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      {parsedPoll.question}
+                    </p>
+                    <div className="space-y-1.5">
+                      {parsedPoll.options.map((option, idx) => {
+                        const count = voteValues.filter((v) => v === idx).length;
+                        const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                        const chosen = myVote === idx;
+                        return (
+                          <button
+                            key={`${parsedPoll.id}-${idx}`}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLocalPollOverride(applyPollVote(parsedPoll, "me", idx));
+                            }}
+                            className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                              chosen
+                                ? "border-[#10B981] bg-[#10B981]/10 text-[var(--text-primary)]"
+                                : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-0 left-0 bg-[#10B981]/20 transition-transform duration-300 origin-left"
+                              style={{ width: "100%", transform: `scaleX(${pct / 100})` }}
+                            />
+                            <span className="relative z-10 flex items-center justify-between gap-2">
+                              <span className="truncate font-medium">{option}</span>
+                              <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+                                {pct}%
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+                      {totalVotes} {totalVotes === 1 ? "vote" : "votes"}
+                    </p>
+                  </div>
+                );
+              }
+
+              if (inlineMarkdown) {
+                const segments = parseSafeMarkdown(message.content);
+                return (
+                  <div
+                    className={`whitespace-pre-wrap break-words pr-5 leading-relaxed ${
+                      isMe ? "text-[var(--bubble-out-text)]" : "text-[var(--text-primary)]"
+                    } ${monospaceKeys ? "font-mono" : ""}`}
+                  >
+                    {segments.map((seg, idx) => {
+                      if (seg.type === "bold") {
+                        return <strong key={idx} className="font-semibold">{seg.value}</strong>;
+                      }
+                      if (seg.type === "italic") {
+                        return <em key={idx} className="italic">{seg.value}</em>;
+                      }
+                      if (seg.type === "strike") {
+                        return <s key={idx} className="line-through opacity-80">{seg.value}</s>;
+                      }
+                      if (seg.type === "code") {
+                        return (
+                          <code
+                            key={idx}
+                            className="rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[0.9em]"
+                          >
+                            {seg.value}
+                          </code>
+                        );
+                      }
+                      if (seg.type === "codeblock") {
+                        return (
+                          <pre
+                            key={idx}
+                            className="my-1.5 overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-2 font-mono text-xs text-[var(--text-primary)]"
+                          >
+                            <code>{seg.value}</code>
+                          </pre>
+                        );
+                      }
+                      return <React.Fragment key={idx}>{seg.value}</React.Fragment>;
+                    })}
+                  </div>
+                );
+              }
+
+              return (
+                <p
+                  className={`whitespace-pre-wrap break-words pr-5 leading-relaxed ${
+                    isMe ? "text-[var(--bubble-out-text)]" : "text-[var(--text-primary)]"
+                  } ${monospaceKeys ? "font-mono" : ""}`}
+                >
+                  {message.content}
+                </p>
+              );
+            })()}
 
             <div className="mt-1.5 flex items-center justify-end gap-1.5">
               {message.pinned && (
@@ -671,6 +794,7 @@ function MessageBubble({
               <TimestampClock
                 timestamp={message.timestamp}
                 ephemeralSeconds={message.ephemeralTimer}
+                hour12={timestampFormat !== "24h"}
               />
               {isMe && <DeliveryStatus status={status} />}
             </div>

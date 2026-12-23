@@ -436,24 +436,6 @@ export class WebSocketRelayClient implements RelayClient {
     ) {
       this.cachedToken = null;
     }
-    if (typeof parsed.id === "string" && typeof parsed.status === "string") {
-      const request = this.pendingRequests.get(parsed.id);
-      if (!request) return;
-      clearTimeout(request.timer);
-      this.pendingRequests.delete(parsed.id);
-      if (parsed.status === "ok") request.resolve();
-      else {
-        request.reject(
-          new Error(
-            typeof parsed.message === "string" && parsed.message
-              ? parsed.message
-              : "Relay rejected the request.",
-          ),
-        );
-      }
-      return;
-    }
-
     if (parsed.type === "message" && isSignedEnvelope(parsed.packet)) {
       const route =
         parsed.packet.recipientSigningPubKey ??
@@ -471,6 +453,25 @@ export class WebSocketRelayClient implements RelayClient {
         this.inboundRoutes.set(parsed.id, parsed.recipientPubKey);
       }
       this.dispatch(parsed.recipientPubKey, JSON.stringify(parsed));
+      return;
+    }
+
+    if (typeof parsed.id === "string" && typeof parsed.status === "string") {
+      const request = this.pendingRequests.get(parsed.id);
+      if (!request) return;
+      clearTimeout(request.timer);
+      this.pendingRequests.delete(parsed.id);
+      if (parsed.status === "ok") request.resolve();
+      else {
+        request.reject(
+          new Error(
+            typeof parsed.message === "string" && parsed.message
+              ? parsed.message
+              : "Relay rejected the request.",
+          ),
+        );
+      }
+      return;
     }
   }
 

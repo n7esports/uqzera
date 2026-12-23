@@ -1,43 +1,51 @@
-import type { Metadata, Viewport } from 'next';
-import localFont from 'next/font/local';
-import './globals.css';
-import { Providers } from './providers';
-import { OverlayProvider } from '../components/OverlayProvider';
+import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
+import localFont from "next/font/local";
+import "./globals.css";
+import { Providers } from "./providers";
+import { OverlayProvider } from "../components/OverlayProvider";
 
 const geist = localFont({
   src: [
-    { path: '../fonts/geist/Geist-Regular.ttf', weight: '400', style: 'normal' },
-    { path: '../fonts/geist/Geist-Medium.ttf', weight: '500', style: 'normal' },
-    { path: '../fonts/geist/Geist-SemiBold.ttf', weight: '600', style: 'normal' },
-    { path: '../fonts/geist/Geist-Bold.ttf', weight: '700', style: 'normal' },
+    { path: "../fonts/geist/Geist-Regular.ttf", weight: "400", style: "normal" },
+    { path: "../fonts/geist/Geist-Medium.ttf", weight: "500", style: "normal" },
+    { path: "../fonts/geist/Geist-SemiBold.ttf", weight: "600", style: "normal" },
+    { path: "../fonts/geist/Geist-Bold.ttf", weight: "700", style: "normal" },
   ],
-  variable: '--font-geist',
-  display: 'swap',
+  variable: "--font-geist",
+  display: "swap",
 });
 
 const jetbrainsMono = localFont({
   src: [
-    { path: '../fonts/jetbrains-mono/JetBrainsMono-Regular.ttf', weight: '400', style: 'normal' },
-    { path: '../fonts/jetbrains-mono/JetBrainsMono-Medium.ttf', weight: '500', style: 'normal' },
-    { path: '../fonts/jetbrains-mono/JetBrainsMono-SemiBold.ttf', weight: '600', style: 'normal' },
-    { path: '../fonts/jetbrains-mono/JetBrainsMono-Bold.ttf', weight: '700', style: 'normal' },
+    { path: "../fonts/jetbrains-mono/JetBrainsMono-Regular.ttf", weight: "400", style: "normal" },
+    { path: "../fonts/jetbrains-mono/JetBrainsMono-Medium.ttf", weight: "500", style: "normal" },
+    { path: "../fonts/jetbrains-mono/JetBrainsMono-SemiBold.ttf", weight: "600", style: "normal" },
+    { path: "../fonts/jetbrains-mono/JetBrainsMono-Bold.ttf", weight: "700", style: "normal" },
   ],
-  variable: '--font-jetbrains-mono',
-  display: 'swap',
+  variable: "--font-jetbrains-mono",
+  display: "swap",
 });
 
+export const metadataBase = new URL(process.env.NEXT_PUBLIC_SITE_URL || "https://uqzera.vercel.app");
+
 export const metadata: Metadata = {
-  title: 'UQZERA',
-  description: 'Encrypted messaging workspace',
-  manifest: '/manifest.json',
+  title: "UQZERA",
+  description: "Encrypted messaging workspace",
+  manifest: "/manifest.json",
   icons: {
-    icon: '/favicon.ico',
-    apple: '/apple-touch-icon.png',
+    icon: "/favicon.ico",
+    apple: "/apple-touch-icon.png",
   },
+  ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION && {
+    verification: {
+      google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION,
+    },
+  }),
 };
 
 export const viewport: Viewport = {
-  themeColor: '#0A0D14',
+  themeColor: '#08090C',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
@@ -53,6 +61,7 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const nonce = headers().get('x-nonce') ?? undefined;
   return (
     <html
       lang="en"
@@ -61,7 +70,7 @@ export default function RootLayout({
       className={`${geist.variable} ${jetbrainsMono.variable}`}
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className={`${geist.className} h-[var(--app-height,100dvh)] overflow-hidden bg-[var(--canvas)] text-[var(--text-primary)] font-sans antialiased`}>
         <Providers>

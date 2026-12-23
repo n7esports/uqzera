@@ -35,15 +35,15 @@ describe("hardened client/middleware.ts", () => {
       expect(csp).not.toContain("ws://localhost:*");
 
       expect(res.headers.get("Strict-Transport-Security")).toBe(
-        "max-age=31536000; includeSubDomains",
+        "max-age=63072000; includeSubDomains; preload",
       );
       expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
       expect(res.headers.get("X-Frame-Options")).toBe("DENY");
       expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
       expect(res.headers.get("Permissions-Policy")).toBe(
-        "camera=(), microphone=(), geolocation=()",
+        "geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)",
       );
-      expect(res.headers.get("x-nonce")).toBeNull();
+      expect(res.headers.get("x-nonce")).toBeTruthy();
     }
   });
 
@@ -77,10 +77,10 @@ describe("hardened client/middleware.ts", () => {
       expect(res.headers.get("X-Frame-Options")).toBe("DENY");
       expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
       expect(res.headers.get("Permissions-Policy")).toBe(
-        "camera=(), microphone=(), geolocation=()",
+        "geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)",
       );
       expect(res.headers.get("Strict-Transport-Security")).toBe(
-        "max-age=31536000; includeSubDomains",
+        "max-age=63072000; includeSubDomains; preload",
       );
     }
   });
@@ -96,10 +96,10 @@ describe("hardened client/middleware.ts", () => {
       "default-src 'none'",
     );
     expect(maintenance.headers.get("Permissions-Policy")).toBe(
-      "camera=(), microphone=(), geolocation=()",
+      "geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)",
     );
     expect(maintenance.headers.get("Strict-Transport-Security")).toBe(
-      "max-age=31536000; includeSubDomains",
+      "max-age=63072000; includeSubDomains; preload",
     );
 
     const forbidden = await middleware(
@@ -110,10 +110,10 @@ describe("hardened client/middleware.ts", () => {
       "default-src 'none'",
     );
     expect(forbidden.headers.get("Permissions-Policy")).toBe(
-      "camera=(), microphone=(), geolocation=()",
+      "geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)",
     );
     expect(forbidden.headers.get("Strict-Transport-Security")).toBe(
-      "max-age=31536000; includeSubDomains",
+      "max-age=63072000; includeSubDomains; preload",
     );
   });
 });

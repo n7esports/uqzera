@@ -21,25 +21,36 @@ const QR_PALETTES: Record<
   }
 > = {
   dark: {
-    bg: "#FFFFFF",
-    fg: "#080C14",
-    finder: "#0F766E",
-    border: "rgba(16, 185, 129, 0.35)",
-    keyBg: "#FFFFFF",
-    keyBorder: "rgba(15, 118, 110, 0.35)",
-    keyFg: "#0F766E",
-    surfaceClass: "bg-white",
+    bg: "#08090C",
+    fg: "#E6FFF6",
+    finder: "#10B981",
+    border: "rgba(16, 185, 129, 0.34)",
+    keyBg: "#111318",
+    keyBorder: "rgba(16, 185, 129, 0.34)",
+    keyFg: "#10B981",
+    surfaceClass: "bg-[#08090C]",
   },
   light: {
     bg: "#FFFFFF",
-    fg: "#080C14",
+    fg: "#08090C",
     finder: "#0F766E",
     border: "#CBD5E1",
     keyBg: "#FFFFFF",
-    keyBorder: "rgba(15, 118, 110, 0.35)",
+    keyBorder: "rgba(15, 118, 110, 0.32)",
     keyFg: "#0F766E",
     surfaceClass: "bg-white",
   },
+};
+
+const HIGH_CONTRAST_PALETTE = {
+  bg: "#FFFFFF",
+  fg: "#08090C",
+  finder: "#08090C",
+  border: "rgba(16, 185, 129, 0.34)",
+  keyBg: "#FFFFFF",
+  keyBorder: "#CBD5E1",
+  keyFg: "#0F766E",
+  surfaceClass: "bg-white",
 };
 
 const QUIET_ZONE_MODULES = 4;
@@ -61,9 +72,15 @@ export interface BoxQRCodeProps {
   payload: string;
   size?: number;
   className?: string;
+  highContrast?: boolean;
 }
 
-export default function BoxQRCode({ payload, size = 256, className = "" }: BoxQRCodeProps) {
+export default function BoxQRCode({
+  payload,
+  size = 256,
+  className = "",
+  highContrast = false,
+}: BoxQRCodeProps) {
   const storeTheme = useSettingsStore((s) => s.theme);
   const [domTheme, setDomTheme] = useState<QRThemeMode | null>(null);
 
@@ -85,7 +102,7 @@ export default function BoxQRCode({ payload, size = 256, className = "" }: BoxQR
   }, []);
 
   const themeMode: QRThemeMode = domTheme ?? (storeTheme === "light" ? "light" : "dark");
-  const palette = QR_PALETTES[themeMode];
+  const palette = highContrast ? HIGH_CONTRAST_PALETTE : QR_PALETTES[themeMode];
 
   const qrModel = useMemo(() => {
     if (!payload) return null;
