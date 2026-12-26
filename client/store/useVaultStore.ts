@@ -26,6 +26,13 @@ import {
   validateVaultProfile,
   type VaultProfile,
 } from "../lib/onboarding";
+import {
+  evaluateCheckpointWitnessProof,
+  type EquivocationEvidence,
+  type SignedTreeHead,
+  type WitnessCheckpointEvaluation,
+  type WitnessEvaluationStatus,
+} from "../lib/witness";
 
 const PROFILE_TABLE = "vaultProfile";
 const PROFILE_ID = "primary";
@@ -42,12 +49,33 @@ interface VaultState {
   vaultKey: Uint8Array | null;
   identity: IdentityKeys | null;
   profile: VaultProfile | null;
+  deviceEpoch: bigint;
+  staleDeviceRekeyRequired: boolean;
+  witnessStatus: WitnessEvaluationStatus | null;
+  witnessErrorCode: WitnessCheckpointEvaluation["errorCode"];
+  witnessWarning: string | null;
+  trustedWitnessSth: SignedTreeHead | null;
+  witnessEquivocationEvidence: EquivocationEvidence | null;
   initializeVault: () => Promise<void>;
   resetLocalIdentity: () => Promise<void>;
   setProfile: (_profile: VaultProfile) => Promise<void>;
   clearMemoryKeys: () => void;
   exportIdentity: () => Promise<string>;
   importIdentity: (_json: string) => Promise<void>;
+  markStaleDeviceQuarantined: (_stale: boolean) => void;
+  reconcileStaleDeviceRekey: (_params: {
+    fetchPending: () => Promise<Array<{ id: string; targetEpoch: string; opaquePackage: string }>>;
+    applyRekeyPackage: (_pkg: { id: string; targetEpoch: bigint; opaquePackage: string }) => Promise<void>;
+    ackEpoch: (_epoch: bigint) => Promise<void>;
+  }) => Promise<{ newEpoch: bigint; appliedCount: number }>;
+  verifyCheckpointWithWitness: (_params: {
+    checkpointBytes: Uint8Array;
+    pinnedWitnessPub: Uint8Array;
+    sth: SignedTreeHead;
+    leafIndex?: bigint | number | null;
+    inclusionProof?: Uint8Array[] | null;
+    consistencyProof?: Uint8Array[] | null;
+  }) => Promise<WitnessCheckpointEvaluation>;
 }
 
 let keyGeneration = 0;
@@ -194,6 +222,13 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   vaultKey: null,
   identity: null,
   profile: null,
+  deviceEpoch: BigInt(1),
+  staleDeviceRekeyRequired: false,
+  witnessStatus: null,
+  witnessErrorCode: null,
+  witnessWarning: null,
+  trustedWitnessSth: null,
+  witnessEquivocationEvidence: null,
   initializeVault: async () => {
     if (typeof window === "undefined") return;
     if (get().isReady && get().identity && get().vaultKey) return;
@@ -401,6 +436,58 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       plaintext?.fill(0);
       keyCopy.fill(0);
     }
+  },
+  markStaleDeviceQuarantined: (stale: boolean) => {
+    set({ staleDeviceRekeyRequired: stale });
+  },
+  reconcileStaleDeviceRekey: async ({ fetchPending, applyRekeyPackage, ackEpoch }) => {
+    set({ staleDeviceRekeyRequired: true });
+    const pending = await fetchPending();
+    let maxEpoch = get().deviceEpoch;
+    let appliedCount = 0;
+
+    const sorted = [...pending].sort((a, b) => {
+      const ea = BigInt(a.targetEpoch);
+      const eb = BigInt(b.targetEpoch);
+      return ea < eb ? -1 : ea > eb ? 1 : 0;
+    });
+
+    for (const pkg of sorted) {
+      const targetEpoch = BigInt(pkg.targetEpoch);
+      if (targetEpoch <= maxEpoch) continue;
+      await applyRekeyPackage({
+        id: pkg.id,
+        targetEpoch,
+        opaquePackage: pkg.opaquePackage,
+      });
+      maxEpoch = targetEpoch;
+      appliedCount += 1;
+    }
+
+    if (appliedCount > 0) {
+      await ackEpoch(maxEpoch);
+    }
+
+    set({
+      deviceEpoch: maxEpoch,
+      staleDeviceRekeyRequired: false,
+    });
+    return { newEpoch: maxEpoch, appliedCount };
+  },
+  verifyCheckpointWithWitness: async (params) => {
+    const priorTrustedSth = get().trustedWitnessSth;
+    const evaluation = await evaluateCheckpointWitnessProof({
+      ...params,
+      priorTrustedSth,
+    });
+    set({
+      witnessStatus: evaluation.status,
+      witnessErrorCode: evaluation.errorCode,
+      witnessWarning: evaluation.warning,
+      trustedWitnessSth: evaluation.trustedSth,
+      witnessEquivocationEvidence: evaluation.equivocationEvidence,
+    });
+    return evaluation;
   },
 }));
 
