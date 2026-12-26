@@ -9,6 +9,7 @@ import {
 } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
+import { createQueueStore, queueEntryBytes } from "./queueStore.js";
 
 const PORT = Number(process.env.PORT) || 8080;
 const MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -76,8 +77,21 @@ const MAX_SEEN_CONTROL_FRAMES = 50_000;
 const MAX_SEEN_TOKEN_NONCES = 50_000;
 const SHORT_LIVED_TOKEN_RE = /^v1\.(\d+)\.([0-9a-f]{32})\.([A-Za-z0-9_-]+)$/;
 
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+const QUEUE_STORE_PATH =
+  process.env.UQZERA_QUEUE_PATH?.trim() ||
+  (isMainModule ? "./data/offline-queue.json" : ":memory:");
+
 const queues = new Map();
-const routes = new Map();
+const routeQueueStore = createQueueStore({
+  filePath: QUEUE_STORE_PATH,
+  ttlMs: MESSAGE_TTL_MS,
+  maxMessagesPerRoute: MAX_MESSAGES_PER_ROUTE,
+  maxQueues: MAX_QUEUES,
+  maxQueuedBytes: MAX_QUEUED_BYTES,
+});
 const subscribers = new Map();
 const relayRateLimits = new Map();
 const ipSocketCounts = new Map();
@@ -85,7 +99,6 @@ const ipAuthFailures = new Map();
 const tarpittedIps = new Map();
 const seenControlFrames = new Map();
 const seenTokenNonces = new Map();
-let queuedBytes = 0;
 // F-19/F-21: the legacy queue API (create/push/pull, `queues` map) is counted
 // against the same server-wide MAX_QUEUED_BYTES budget as the /relay route's
 // per-recipient queues. Without this, a caller could exhaust memory through
@@ -109,15 +122,6 @@ function securityLog(event, details = {}) {
   });
   if (logStream) logStream.write(`${line}\n`);
   console.log(`[UQZERA-relay] ${line}`);
-}
-
-function queueEntryBytes(entry) {
-  const message = typeof entry?.message === "string" ? entry.message : JSON.stringify(entry?.message ?? null);
-  return (
-    256 +
-    Buffer.byteLength(String(entry?.id ?? ""), "utf8") +
-    Buffer.byteLength(message, "utf8")
-  );
 }
 
 function pruneRateLimits(now) {
@@ -467,44 +471,11 @@ function pushRoute(route, id, message) {
   if (!checkIpRateLimit(`route:${route}`, RECIPIENT_INGRESS_LIMIT).allowed) {
     return false;
   }
-  let pending = routes.get(route);
-  if (!pending) {
-    if (routes.size >= MAX_QUEUES) return false;
-    pending = [];
-    routes.set(route, pending);
+  if (!routeQueueStore.push(route, id, message)) {
+    return false;
   }
-  if (pending.some((entry) => entry.id === id)) return true;
-  // LRU eviction when per-route cap (200) is reached
-  while (pending.length >= MAX_MESSAGES_PER_ROUTE) {
-    const evicted = pending.shift();
-    if (evicted) removeQueuedBytes([evicted]);
-  }
-  const entry = { id, message, createdAt: Date.now() };
-  const entryBytes = queueEntryBytes(entry);
-  if (entryBytes > MAX_QUEUED_BYTES) return false;
-  // Global 128 MB RAM cap with LRU eviction across oldest routes
-  while (queuedBytes + entryBytes > MAX_QUEUED_BYTES && routes.size > 0) {
-    const oldestRouteKey = routes.keys().next().value;
-    if (oldestRouteKey === undefined) break;
-    const oldestList = routes.get(oldestRouteKey);
-    if (oldestList && oldestList.length > 0) {
-      const evicted = oldestList.shift();
-      if (evicted) removeQueuedBytes([evicted]);
-      if (oldestList.length === 0) routes.delete(oldestRouteKey);
-    } else {
-      routes.delete(oldestRouteKey);
-    }
-  }
-  if (queuedBytes + entryBytes > MAX_QUEUED_BYTES) return false;
-  queuedBytes += entryBytes;
-  pending.push(entry);
   for (const subscriber of subscribers.get(route) ?? []) send(subscriber, message);
   return true;
-}
-
-function removeQueuedBytes(entries) {
-  for (const entry of entries) queuedBytes -= queueEntryBytes(entry);
-  if (queuedBytes < 0) queuedBytes = 0;
 }
 
 function processRelayRequest(request, respond, socket = null) {
@@ -562,7 +533,7 @@ function processRelayRequest(request, respond, socket = null) {
     const connected = subscribers.get(route) ?? new Set();
     connected.add(socket);
     subscribers.set(route, connected);
-    for (const queued of routes.get(route) ?? []) send(socket, queued.message);
+    for (const queued of routeQueueStore.get(route)) send(socket, queued.message);
     respond(acknowledgement(request.id));
     return true;
   }
@@ -666,14 +637,7 @@ function processRelayRequest(request, respond, socket = null) {
       return true;
     }
     recordControlFrame(replayKey, request.timestamp);
-    const pending = routes.get(request.recipientPubKey);
-    if (pending) {
-      const removed = pending.filter((entry) => entry.id === request.messageId);
-      const kept = pending.filter((entry) => entry.id !== request.messageId);
-      removeQueuedBytes(removed);
-      if (kept.length === 0) routes.delete(request.recipientPubKey);
-      else routes.set(request.recipientPubKey, kept);
-    }
+    routeQueueStore.ack(request.recipientPubKey, request.messageId);
     respond(acknowledgement(request.id));
     return true;
   }
@@ -749,14 +713,7 @@ function processRelayRequest(request, respond, socket = null) {
 }
 
 function pruneExpiredMessages() {
-  const cutoff = Date.now() - MESSAGE_TTL_MS;
-  for (const [route, pending] of routes) {
-    const kept = pending.filter((entry) => entry.createdAt > cutoff);
-    const expired = pending.filter((entry) => entry.createdAt <= cutoff);
-    removeQueuedBytes(expired);
-    if (kept.length === 0) routes.delete(route);
-    else if (kept.length !== pending.length) routes.set(route, kept);
-  }
+  routeQueueStore.pruneExpired();
 }
 
 function pruneExpiredQueues() {
@@ -1069,10 +1026,6 @@ export {
 
 // Only bind the port when executed directly (node src/index.js), not when
 // imported by the test suite.
-const isMainModule =
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
-
 if (isMainModule) {
   try {
     assertProductionStartupConfig(process.env);

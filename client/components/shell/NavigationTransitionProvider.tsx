@@ -11,6 +11,7 @@ import React, {
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { getNavDirection } from "../../lib/motion";
 import { useSettingsStore } from "../../store/useSettingsStore";
+import { WorkspaceSkeleton } from "./WorkspaceSkeleton";
 
 const MIN_DISPLAY_MS = 240;
 const SAFETY_TIMEOUT_MS = 2500;
@@ -78,32 +79,26 @@ export function NavigationTransitionProvider({
   const [visible, setVisible] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const [label, setLabel] = useState("Opening UQZERA");
-  const [progress, setProgress] = useState(0);
   const [navDirection, setNavDirection] = useState<-1 | 0 | 1>(0);
 
   const startedAtRef = useRef<number>(0);
   const targetKeyRef = useRef<string | null>(null);
   const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearTimers = useCallback(() => {
     if (safetyTimerRef.current) clearTimeout(safetyTimerRef.current);
     if (finishTimerRef.current) clearTimeout(finishTimerRef.current);
-    if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
     safetyTimerRef.current = null;
     finishTimerRef.current = null;
-    progressTimerRef.current = null;
   }, []);
 
   const dismissOverlay = useCallback(() => {
     clearTimers();
-    setProgress(100);
     setFadingOut(true);
     finishTimerRef.current = setTimeout(() => {
       setVisible(false);
       setFadingOut(false);
-      setProgress(0);
       targetKeyRef.current = null;
     }, FADE_OUT_MS);
   }, [clearTimers]);
@@ -121,8 +116,6 @@ export function NavigationTransitionProvider({
       setLabel(getRouteLoadingLabel(href));
       setFadingOut(false);
       setVisible(true);
-      setProgress(28);
-      progressTimerRef.current = setTimeout(() => setProgress(78), 70);
       safetyTimerRef.current = setTimeout(() => {
         dismissOverlay();
       }, SAFETY_TIMEOUT_MS);
@@ -204,48 +197,12 @@ export function NavigationTransitionProvider({
       {children}
       {visible && (
         <div
-          role="status"
-          aria-live="polite"
           data-testid="fullpage-route-loader"
-          className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--bg-canvas)] transition-opacity duration-[180ms] ${
+          className={`fixed inset-0 z-[9999] transition-opacity duration-[180ms] ${
             fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"
           }`}
         >
-          <div className="flex flex-col items-center gap-5 px-6">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-panel)]">
-              <svg
-                width="30"
-                height="30"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M12 3L19.5 6V12C19.5 16.6 16.3 20.1 12 21.5C7.7 20.1 4.5 16.6 4.5 12V6L12 3Z"
-                  stroke="var(--accent)"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <circle cx="12" cy="10.8" r="1.8" stroke="var(--accent)" strokeWidth="1.6" />
-                <path
-                  d="M12 12.6V15.5"
-                  stroke="var(--accent)"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </div>
-            <p className="text-sm font-medium tracking-tight text-[var(--text-primary)]">
-              {label}
-            </p>
-            <div className="h-[2px] w-[140px] overflow-hidden rounded-full bg-[var(--border-hairline)]">
-              <div
-                className="h-full bg-[var(--accent)] transition-[width] duration-150 ease-out"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-          </div>
+          <WorkspaceSkeleton label={label} />
         </div>
       )}
     </NavigationTransitionContext.Provider>

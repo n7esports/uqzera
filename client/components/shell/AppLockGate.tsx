@@ -4,10 +4,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Lock } from "lucide-react";
 import {
   checkAppLockThrottle,
+  isWebAuthnSupported,
   loadAppLockRecord,
   recordFailedAppLockAttempt,
   resetAppLockThrottle,
   verifyAppLockPin,
+  verifyAppLockWebAuthn,
 } from "../../lib/appLock";
 import { useSettingsStore } from "../../store/useSettingsStore";
 import { useChatStore } from "../../store/useChatStore";
@@ -146,7 +148,40 @@ export function AppLockGate() {
     }
   };
 
+  const handlePasskeyUnlock = async () => {
+    if (verifying) return;
+    const record = loadAppLockRecord();
+    if (!record) {
+      setLocked(false);
+      return;
+    }
+
+    setVerifying(true);
+    setError(null);
+    try {
+      const ok = await verifyAppLockWebAuthn(record);
+      if (ok) {
+        resetAppLockThrottle();
+        setPin("");
+        setError(null);
+        setLocked(false);
+        void useChatStore.getState().loadChats().catch(() => {});
+      } else {
+        setError("Passkey verification failed. Use your PIN to unlock.");
+      }
+    } finally {
+      setVerifying(false);
+    }
+  };
+
   if (!locked) return null;
+
+  const activeRecord = loadAppLockRecord();
+  const canUsePasskey = Boolean(
+    activeRecord?.webAuthnEnabled &&
+      activeRecord?.webAuthnCredentialId &&
+      isWebAuthnSupported(),
+  );
 
   return (
     <div
@@ -200,6 +235,18 @@ export function AppLockGate() {
           >
             {verifying ? "Verifying..." : "Unlock"}
           </button>
+
+          {canUsePasskey && (
+            <button
+              type="button"
+              data-testid="app-lock-passkey-button"
+              disabled={verifying}
+              onClick={() => void handlePasskeyUnlock()}
+              className="inline-flex w-full items-center justify-center rounded-xl border border-[#232732] bg-[#08090C] px-4 py-2.5 text-xs font-medium text-[#F3F4F6] transition-colors hover:border-[#343A4A] disabled:opacity-50"
+            >
+              Unlock with Passkey
+            </button>
+          )}
         </form>
       </div>
     </div>

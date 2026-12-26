@@ -143,6 +143,45 @@ function applyBaseSecurityHeaders(
   }
 }
 
+const RELAY_ORIGIN_COOKIE = "uqzera_relay_origin";
+
+function parseValidatedRelayOrigin(rawValue: string | undefined): string[] {
+  if (!rawValue) return [];
+  let candidate = rawValue;
+  try {
+    candidate = decodeURIComponent(rawValue);
+  } catch {
+    return [];
+  }
+  if (!candidate || /\s/.test(candidate)) return [];
+  if (candidate.includes("?") || candidate.includes("#")) return [];
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return [];
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "wss:") {
+    return [];
+  }
+  if (parsed.username || parsed.password) {
+    return [];
+  }
+  if (parsed.pathname !== "" && parsed.pathname !== "/") {
+    return [];
+  }
+  if (parsed.search || parsed.hash) {
+    return [];
+  }
+  if (!parsed.hostname || /[\s;'"]/.test(parsed.host)) {
+    return [];
+  }
+
+  return [`https://${parsed.host}`, `wss://${parsed.host}`];
+}
+
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const isProduction = process.env.NODE_ENV === "production";
@@ -195,24 +234,24 @@ export async function middleware(request: NextRequest) {
   }
 
   const nonce = generateCspNonce();
-  const relayConnectOrigins = [
+  const relayConnectOriginSet = new Set<string>([
     "https://uqzera-private-messenger.onrender.com",
     "wss://uqzera-private-messenger.onrender.com",
-  ];
-  const customRelayEnv = process.env.NEXT_PUBLIC_RELAY_URL?.trim();
-  if (customRelayEnv) {
-    try {
-      const parsed = new URL(customRelayEnv);
-      relayConnectOrigins.push(parsed.origin);
-    } catch {
-      // ignore invalid custom URL
-    }
+  ]);
+  for (const origin of parseValidatedRelayOrigin(
+    process.env.NEXT_PUBLIC_RELAY_URL?.trim(),
+  )) {
+    relayConnectOriginSet.add(origin);
   }
+  const cookieRelayRaw = request.cookies.get(RELAY_ORIGIN_COOKIE)?.value;
+  for (const origin of parseValidatedRelayOrigin(cookieRelayRaw)) {
+    relayConnectOriginSet.add(origin);
+  }
+  const relayConnectOrigins = Array.from(relayConnectOriginSet);
 
   // Strict nonce-based CSP in production (no 'unsafe-inline' in script-src).
-  // Allow https: and wss: in connect-src so user-configured custom relay URLs
-  // in Settings -> Network & Relay work without CSP blocks, while still
-  // blocking insecure http:/ws: on non-loopback hosts.
+  // Restrict connect-src to 'self', the default Render relay, and at most one
+  // strictly validated custom relay origin from the uqzera_relay_origin cookie.
   const cspDirectives = isProduction
     ? [
         "default-src 'self'",
@@ -221,8 +260,8 @@ export async function middleware(request: NextRequest) {
         "img-src 'self' data: blob:",
         "media-src 'self' blob:",
         isLoopbackHost
-          ? `connect-src 'self' ${relayConnectOrigins.join(" ")} https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*`
-          : `connect-src 'self' ${relayConnectOrigins.join(" ")} https: wss:`,
+          ? `connect-src 'self' ${relayConnectOrigins.join(" ")} http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*`
+          : `connect-src 'self' ${relayConnectOrigins.join(" ")}`,
         "font-src 'self'",
         "object-src 'none'",
         "base-uri 'none'",

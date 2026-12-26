@@ -83,6 +83,7 @@ function spawnRelay(envOverrides = {}) {
   delete env.UQZERA_ALLOWED_ORIGINS;
   delete env.UQZERA_RELAY_LOG;
   delete env.NODE_ENV;
+  env.UQZERA_QUEUE_PATH = ":memory:";
   Object.assign(env, envOverrides);
   for (const [k, v] of Object.entries(envOverrides)) {
     if (v === undefined) delete env[k];

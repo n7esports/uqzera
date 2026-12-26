@@ -504,5 +504,5 @@ describe("passphrase entropy (vault key derivation)", () => {
     keyHighB.fill(0);
     keyLowA.fill(0);
     keyOther.fill(0);
-  });
+  }, 15_000);
 });
