@@ -405,6 +405,20 @@ function bumpReceiptDiag(
   }));
 }
 
+function sanitizePendingRequestForStorage(r: PendingRequest): PendingRequest {
+  const receivedAt =
+    typeof r.receivedAt === "number" && Number.isFinite(r.receivedAt)
+      ? r.receivedAt
+      : Date.now();
+  return {
+    senderEncryptionPubKey: r.senderEncryptionPubKey,
+    senderPubKey: r.senderPubKey,
+    packet: null,
+    packets: [],
+    receivedAt,
+  };
+}
+
 function readPendingRequestsFromStorage(): PendingRequest[] {
   if (typeof window === "undefined") return [];
   try {
@@ -412,32 +426,39 @@ function readPendingRequestsFromStorage(): PendingRequest[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (r): r is PendingRequest =>
-        Boolean(
-          r &&
-            typeof r === "object" &&
-            typeof (r as PendingRequest).senderEncryptionPubKey === "string" &&
-            typeof (r as PendingRequest).senderPubKey === "string",
-        ),
-    );
+    return parsed
+      .filter(
+        (r): r is PendingRequest =>
+          Boolean(
+            r &&
+              typeof r === "object" &&
+              typeof (r as PendingRequest).senderEncryptionPubKey === "string" &&
+              typeof (r as PendingRequest).senderPubKey === "string",
+          ),
+      )
+      .map(sanitizePendingRequestForStorage);
   } catch {
     return [];
   }
 }
 
-function persistPendingRequests(requests: PendingRequest[]): void {
+export function savePendingRequestsToStorage(requests: PendingRequest[]): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(PENDING_REQUESTS_STORAGE_KEY, JSON.stringify(requests));
+    const sanitized = requests.map(sanitizePendingRequestForStorage);
+    window.localStorage.setItem(PENDING_REQUESTS_STORAGE_KEY, JSON.stringify(sanitized));
     if (typeof BroadcastChannel !== "undefined") {
       const ch = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
-      ch.postMessage({ type: "pending_requests_updated", count: requests.length });
+      ch.postMessage({ type: "pending_requests_updated", count: sanitized.length });
       ch.close();
     }
   } catch {
     // Ignore storage or BroadcastChannel errors.
   }
+}
+
+function persistPendingRequests(requests: PendingRequest[]): void {
+  savePendingRequestsToStorage(requests);
 }
 
 function readAcceptedPeers(): Set<string> {

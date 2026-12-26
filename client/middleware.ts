@@ -210,6 +210,9 @@ export async function middleware(request: NextRequest) {
   }
 
   // Strict nonce-based CSP in production (no 'unsafe-inline' in script-src).
+  // Allow https: and wss: in connect-src so user-configured custom relay URLs
+  // in Settings -> Network & Relay work without CSP blocks, while still
+  // blocking insecure http:/ws: on non-loopback hosts.
   const cspDirectives = isProduction
     ? [
         "default-src 'self'",
@@ -218,8 +221,8 @@ export async function middleware(request: NextRequest) {
         "img-src 'self' data: blob:",
         "media-src 'self' blob:",
         isLoopbackHost
-          ? `connect-src 'self' ${relayConnectOrigins.join(" ")} http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*`
-          : `connect-src 'self' ${relayConnectOrigins.join(" ")}`,
+          ? `connect-src 'self' ${relayConnectOrigins.join(" ")} https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*`
+          : `connect-src 'self' ${relayConnectOrigins.join(" ")} https: wss:`,
         "font-src 'self'",
         "object-src 'none'",
         "base-uri 'none'",

@@ -2,7 +2,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { initCrypto } from "../crypto";
+import { generateIdentity, initCrypto, zeroMemory } from "../crypto";
+import {
+  buildEnvelope,
+  decodeBytes,
+  decryptEnvelopeV2,
+  encodeBytes,
+  encryptEnvelopeV2,
+  openEnvelope,
+  resetSeenEnvelopes,
+  signEnvelope,
+  verifySignedEnvelope,
+} from "../protocol";
 import {
   copyWithAutoClear,
   decryptAeadV2,
@@ -202,5 +213,110 @@ describe("Phase A: Inbound Receipt Dispatch & Asset Integrity", () => {
     }
     // No broken /contacts shortcut
     expect(manifest.shortcuts.some((s) => s.url === "/contacts")).toBe(false);
+  });
+});
+
+describe("Live Production Wiring: protocol.ts & vault.ts", () => {
+  afterEach(() => {
+    resetSeenEnvelopes();
+  });
+
+  it("pads inner payloads to fixed buckets in buildEnvelope and unpads in openEnvelope", async () => {
+    const recipient = await generateIdentity();
+    const shortEnv = await buildEnvelope(
+      { type: "text", content: "hi" },
+      recipient.encryptionPublicKey,
+    );
+    const longerEnv = await buildEnvelope(
+      { type: "text", content: "a".repeat(120) },
+      recipient.encryptionPublicKey,
+    );
+
+    // Both short payloads fit in the 256-byte bucket, so ciphertexts have identical length
+    expect(decodeBytes(shortEnv.ciphertext).byteLength).toBe(
+      decodeBytes(longerEnv.ciphertext).byteLength,
+    );
+
+    const openedShort = await openEnvelope(shortEnv, recipient);
+    const openedLonger = await openEnvelope(longerEnv, recipient);
+    expect(openedShort.content).toBe("hi");
+    expect(openedLonger.content).toBe("a".repeat(120));
+  });
+
+  it("drops replayed (senderPubKey, id) envelopes in verifySignedEnvelope", async () => {
+    const sender = await generateIdentity();
+    const recipient = await generateIdentity();
+    const envelope = await buildEnvelope(
+      { type: "text", content: "replay-check" },
+      recipient.encryptionPublicKey,
+    );
+    const signed = await signEnvelope(envelope, sender, "replay-msg-1");
+
+    expect(await verifySignedEnvelope(signed, { checkReplay: true })).toBe(true);
+    // Second verification of the same (senderPubKey, id) must be rejected as replay
+    expect(await verifySignedEnvelope(signed, { checkReplay: true })).toBe(false);
+
+    // After resetting tracker, verification succeeds again
+    resetSeenEnvelopes();
+    expect(await verifySignedEnvelope(signed, { checkReplay: true })).toBe(true);
+  });
+
+  it("encrypts, verifies, decrypts, and anti-replay checks v2 envelopes via protocol.ts", async () => {
+    const sodium = await initCrypto();
+    const sender = await generateIdentity();
+    const recipient = await generateIdentity();
+    const sessionKey = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+    const recipientPub = encodeBytes(recipient.encryptionPublicKey);
+
+    const v2 = await encryptEnvelopeV2(
+      { type: "text", content: "hello v2 protocol" },
+      sessionKey,
+      sender,
+      recipientPub,
+      "v2-msg-1",
+    );
+    expect(v2.protocolVersion).toBe("v2");
+
+    // Tampering with header metadata must fail signature/AAD verification
+    await expect(
+      decryptEnvelopeV2({ ...v2, timestamp: v2.timestamp + 1 }, sessionKey),
+    ).rejects.toThrow("signature is invalid");
+
+    // Valid decrypt succeeds once
+    const opened = await decryptEnvelopeV2(v2, sessionKey);
+    expect(opened).toEqual({ type: "text", content: "hello v2 protocol" });
+
+    // Replaying the same v2 envelope must be rejected
+    await expect(decryptEnvelopeV2(v2, sessionKey)).rejects.toThrow("Replayed v2 envelope");
+    zeroMemory(sessionKey, sodium);
+    expect(sessionKey.every((b) => b === 0)).toBe(true);
+  });
+
+  it("acquires Web Locks via withVaultLock on live vault operations", async () => {
+    const requestedLocks: string[] = [];
+    const originalLocks = navigator.locks;
+    Object.defineProperty(navigator, "locks", {
+      value: {
+        request: async (
+          name: string,
+          _opts: unknown,
+          cb: () => Promise<unknown>,
+        ) => {
+          requestedLocks.push(name);
+          return cb();
+        },
+      },
+      configurable: true,
+    });
+    try {
+      const result = await withVaultLock(async () => "locked-ok", "uqzera-vault-lock");
+      expect(result).toBe("locked-ok");
+      expect(requestedLocks).toContain("uqzera-vault-lock");
+    } finally {
+      Object.defineProperty(navigator, "locks", {
+        value: originalLocks,
+        configurable: true,
+      });
+    }
   });
 });

@@ -58,6 +58,25 @@ describe("hardened client/middleware.ts", () => {
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
   });
 
+  it("allows custom https:/wss: relay origins in connect-src while enforcing strict nonce script-src", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    const res = await middleware(makeRequest("https://uqzera.vercel.app/chats"));
+    const csp = res.headers.get("Content-Security-Policy") ?? "";
+    const nonce = res.headers.get("x-nonce");
+
+    expect(nonce).toBeTruthy();
+    expect(csp).toContain(
+      `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`,
+    );
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toMatch(/connect-src[^;]*https: wss:/);
+    expect(csp).not.toMatch(/connect-src[^;]*http:\/\/localhost:\*/);
+  });
+
   it("redirects removed /lock, /unlock, /setup, and /onboarding routes to /chats with security headers", async () => {
     vi.stubEnv("NODE_ENV", "production");
 

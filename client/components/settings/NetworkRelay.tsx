@@ -5,6 +5,7 @@ import { Activity, Check, Copy, Radio, RefreshCw, ShieldCheck } from "lucide-rea
 import { useSettingsStore, type AutoReconnectPolicy } from "../../store/useSettingsStore";
 import { useChatStore } from "../../store/useChatStore";
 import { useVaultStore } from "../../store/useVaultStore";
+import { copyWithAutoClear } from "../../lib/securityHardening";
 
 export default function NetworkRelay() {
   const relayUrl = useSettingsStore((s) => s.relayUrl);
@@ -46,12 +47,10 @@ export default function NetworkRelay() {
 
   const handleCopyFingerprint = async () => {
     if (!popHex) return;
-    try {
-      await navigator.clipboard.writeText(popHex);
+    const { copied } = await copyWithAutoClear(popHex);
+    if (copied) {
       setCopiedFp(true);
       setTimeout(() => setCopiedFp(false), 1500);
-    } catch {
-      // ignore clipboard errors
     }
   };
 

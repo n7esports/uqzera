@@ -1,7 +1,24 @@
 import {
   initCrypto,
+  zeroMemory,
   type IdentityKeys,
 } from "./crypto";
+import {
+  decryptAeadV2,
+  encryptAeadV2,
+  padPayloadToBucket,
+  SeenEnvelopeTracker,
+  signWithDomain,
+  unpadPayloadFromBucket,
+  verifyWithDomain,
+  type AeadMetadata,
+} from "./securityHardening";
+
+const seenEnvelopes = new SeenEnvelopeTracker();
+
+export function resetSeenEnvelopes(): void {
+  seenEnvelopes.clear();
+}
 
 export type PayloadType = "text" | "image" | "file" | "system";
 
@@ -234,6 +251,15 @@ function joinBytes(...parts: Uint8Array[]): Uint8Array {
   return result;
 }
 
+function toSodiumBytes(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  input: Uint8Array,
+): Uint8Array {
+  const out = sodium.randombytes_buf(input.byteLength);
+  out.set(input);
+  return out;
+}
+
 function isValidPayload(payload: InnerPayload): boolean {
   return (
     ["text", "image", "file", "system"].includes(payload.type) &&
@@ -303,11 +329,12 @@ export async function buildEnvelope(
     sessionKey?.slice() ??
     sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
   if (contentKey.length !== sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES) {
-    contentKey.fill(0);
+    zeroMemory(contentKey, sodium);
     throw new Error("Session key has an invalid length.");
   }
 
   let plaintext: Uint8Array | undefined;
+  let paddedPlaintext: Uint8Array | undefined;
   try {
     const sealedKey = sodium.crypto_box_seal(contentKey, recipientPublicKey);
     const ephemeralPubKey = sealedKey.slice(
@@ -319,15 +346,19 @@ export async function buildEnvelope(
     const nonce = sodium.randombytes_buf(
       sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES,
     );
-    const aad = buildEnvelopeAad(
-      recipientPubKeyEncoded,
-      ephemeralPubKeyEncoded,
-      timestamp,
-      counter,
+    const aad = toSodiumBytes(
+      sodium,
+      buildEnvelopeAad(
+        recipientPubKeyEncoded,
+        ephemeralPubKeyEncoded,
+        timestamp,
+        counter,
+      ),
     );
     plaintext = textEncoder.encode(JSON.stringify(payload));
+    paddedPlaintext = toSodiumBytes(sodium, padPayloadToBucket(plaintext));
     const contentCiphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-      plaintext,
+      paddedPlaintext,
       aad,
       null,
       nonce,
@@ -346,8 +377,9 @@ export async function buildEnvelope(
       counter,
     };
   } finally {
-    contentKey.fill(0);
-    plaintext?.fill(0);
+    zeroMemory(contentKey, sodium);
+    zeroMemory(plaintext, sodium);
+    zeroMemory(paddedPlaintext, sodium);
   }
 }
 
@@ -365,10 +397,10 @@ export async function openEnvelope(
   ) {
     throw new Error("Encrypted envelope has invalid cryptographic fields.");
   }
-  const recipientPublicKey = decodeBytes(envelope.recipientPubKey);
-  const ephemeralPubKey = decodeBytes(envelope.ephemeralPubKey);
-  const nonce = decodeBytes(envelope.nonce);
-  const ciphertext = decodeBytes(envelope.ciphertext);
+  const recipientPublicKey = toSodiumBytes(sodium, decodeBytes(envelope.recipientPubKey));
+  const ephemeralPubKey = toSodiumBytes(sodium, decodeBytes(envelope.ephemeralPubKey));
+  const nonce = toSodiumBytes(sodium, decodeBytes(envelope.nonce));
+  const ciphertext = toSodiumBytes(sodium, decodeBytes(envelope.ciphertext));
 
   const sealedKeyBodyLength =
     sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES +
@@ -394,9 +426,9 @@ export async function openEnvelope(
     throw new Error("Envelope is addressed to a different recipient.");
   }
 
-  const sealedKey = joinBytes(
-    ephemeralPubKey,
-    ciphertext.slice(0, sealedKeyBodyLength),
+  const sealedKey = toSodiumBytes(
+    sodium,
+    joinBytes(ephemeralPubKey, ciphertext.slice(0, sealedKeyBodyLength)),
   );
   const contentKey = sodium.crypto_box_seal_open(
     sealedKey,
@@ -404,7 +436,7 @@ export async function openEnvelope(
     recipientIdentity.encryptionPrivateKey,
   );
   if (contentKey.length !== sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES) {
-    contentKey.fill(0);
+    zeroMemory(contentKey, sodium);
     throw new Error("Envelope contains an invalid session key.");
   }
   if (
@@ -412,26 +444,35 @@ export async function openEnvelope(
     (expectedSessionKey.length !== contentKey.length ||
       !sodium.memcmp(contentKey, expectedSessionKey))
   ) {
-    contentKey.fill(0);
+    zeroMemory(contentKey, sodium);
     throw new Error("Envelope session key does not match the contact ratchet.");
   }
 
-  const aad = buildEnvelopeAad(
-    envelope.recipientPubKey,
-    envelope.ephemeralPubKey,
-    envelope.timestamp,
-    envelope.counter,
+  const aad = toSodiumBytes(
+    sodium,
+    buildEnvelopeAad(
+      envelope.recipientPubKey,
+      envelope.ephemeralPubKey,
+      envelope.timestamp,
+      envelope.counter,
+    ),
   );
   let plaintext: Uint8Array | undefined;
+  let unpadded: Uint8Array | undefined;
   try {
     plaintext = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
-      ciphertext.slice(sealedKeyBodyLength),
+      toSodiumBytes(sodium, ciphertext.slice(sealedKeyBodyLength)),
       aad,
       nonce,
       contentKey,
     );
-    const parsed: unknown = JSON.parse(decodeUtf8(plaintext));
+    // Detect bucket-padded payloads (4-byte big-endian length prefix) vs legacy unpadded JSON ('{')
+    const jsonBytes =
+      plaintext.byteLength >= 4 && plaintext[0] !== 0x7b
+        ? (unpadded = unpadPayloadFromBucket(plaintext))
+        : plaintext;
+    const parsed: unknown = JSON.parse(decodeUtf8(jsonBytes));
     if (
       typeof parsed !== "object" ||
       parsed === null ||
@@ -473,8 +514,9 @@ export async function openEnvelope(
     }
     return payload;
   } finally {
-    contentKey.fill(0);
-    plaintext?.fill(0);
+    zeroMemory(contentKey, sodium);
+    zeroMemory(plaintext, sodium);
+    zeroMemory(unpadded, sodium);
   }
 }
 
@@ -516,8 +558,8 @@ export async function createRatchetSession(
     textEncoder.encode("cloak-chain-v1|responder-to-initiator"),
     root,
   );
-  shared.fill(0);
-  root.fill(0);
+  zeroMemory(shared, sodium);
+  zeroMemory(root, sodium);
 
   return {
     remotePubKey: encodeBytes(remotePublicKey),
@@ -555,7 +597,7 @@ export async function rotateSessionKey(
     joinBytes(textEncoder.encode("cloak-chain-step-v1"), encodedCounter),
     chainKey,
   );
-  chainKey.fill(0);
+  zeroMemory(chainKey, sodium);
 
   return {
     messageKey,
@@ -595,7 +637,7 @@ export async function deriveAndSkipReceiveKey(
   targetCounter: number,
   existingSkipped: Map<number, Uint8Array> = session.skippedKeys ?? new Map(),
 ): Promise<DeriveAndSkipResult> {
-  await initCrypto();
+  const sodium = await initCrypto();
   if (
     !Number.isSafeInteger(targetCounter) ||
     targetCounter < 0 ||
@@ -633,14 +675,14 @@ export async function deriveAndSkipReceiveKey(
     targetCounter < session.receiveCounter ||
     targetCounter > session.receiveCounter + MAX_SKIPPED_KEYS
   ) {
-    for (const key of mergedSkipped.values()) key.fill(0);
+    for (const key of mergedSkipped.values()) zeroMemory(key, sodium);
     throw new Error("Envelope counter is out of the tolerated skip range.");
   }
 
   while (current.receiveCounter < targetCounter) {
     const rotated = await rotateSessionKey(current, "receive");
     skippedKeys.push([current.receiveCounter, Array.from(rotated.messageKey)]);
-    rotated.messageKey.fill(0);
+    zeroMemory(rotated.messageKey, sodium);
     current = rotated.session;
   }
   const rotated = await rotateSessionKey(current, "receive");
@@ -653,7 +695,7 @@ export async function deriveAndSkipReceiveKey(
   while (mergedSkipped.size > MAX_SKIPPED_KEYS) {
     const oldest = mergedSkipped.keys().next().value;
     if (oldest === undefined) break;
-    mergedSkipped.get(oldest)?.fill(0);
+    zeroMemory(mergedSkipped.get(oldest), sodium);
     mergedSkipped.delete(oldest);
   }
   return {
@@ -688,7 +730,10 @@ export async function signEnvelope(
     }
     canonicalPayload.recipientSigningPubKey = recipientSigningPubKey;
   }
-  const canonical = textEncoder.encode(JSON.stringify(canonicalPayload));
+  const canonical = toSodiumBytes(
+    sodium,
+    textEncoder.encode(JSON.stringify(canonicalPayload)),
+  );
   const signature = sodium.crypto_sign_detached(
     canonical,
     identity.signingPrivateKey,
@@ -709,6 +754,7 @@ export async function signEnvelope(
 
 export async function verifySignedEnvelope(
   packet: SignedEnvelope,
+  options?: { checkReplay?: boolean },
 ): Promise<boolean> {
   const sodium = await initCrypto();
   try {
@@ -724,9 +770,9 @@ export async function verifySignedEnvelope(
     ) {
       return false;
     }
-    const senderPublicKey = decodeBytes(packet.senderPubKey);
+    const senderPublicKey = toSodiumBytes(sodium, decodeBytes(packet.senderPubKey));
     const senderEncryptionPublicKey = decodeBytes(packet.senderEncryptionPubKey);
-    const signature = decodeBytes(packet.signature);
+    const signature = toSodiumBytes(sodium, decodeBytes(packet.signature));
     if (
       senderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES ||
       senderEncryptionPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
@@ -755,11 +801,16 @@ export async function verifySignedEnvelope(
       }
       canonicalPayload.recipientSigningPubKey = packet.recipientSigningPubKey;
     }
-    return sodium.crypto_sign_verify_detached(
+    const valid = sodium.crypto_sign_verify_detached(
       signature,
-      textEncoder.encode(JSON.stringify(canonicalPayload)),
+      toSodiumBytes(sodium, textEncoder.encode(JSON.stringify(canonicalPayload))),
       senderPublicKey,
     );
+    if (!valid) return false;
+    if (options?.checkReplay && seenEnvelopes.checkAndRecord(packet.senderPubKey, packet.id)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -837,7 +888,7 @@ export async function buildTypingSignal(
       signature: encodeBytes(signature),
     };
   } finally {
-    plaintext.fill(0);
+    zeroMemory(plaintext, sodium);
   }
 }
 
@@ -917,7 +968,7 @@ export async function openTypingSignal(
       timestamp: signal.timestamp,
     };
   } finally {
-    plaintext.fill(0);
+    zeroMemory(plaintext, sodium);
   }
 }
 
@@ -1026,5 +1077,182 @@ export async function verifySignedReceipt(receipt: SignedReceipt): Promise<boole
     );
   } catch {
     return false;
+  }
+}
+
+export interface SignedEnvelopeV2 {
+  protocolVersion: "v2";
+  id: string;
+  senderPubKey: string;
+  recipientPubKey: string;
+  timestamp: number;
+  nonce: string;
+  ciphertext: string;
+  signature: string;
+}
+
+function buildEnvelopeV2SignatureBytes(
+  envelope: Omit<SignedEnvelopeV2, "signature">,
+): Uint8Array {
+  return textEncoder.encode(
+    JSON.stringify({
+      protocolVersion: envelope.protocolVersion,
+      id: envelope.id,
+      senderPubKey: envelope.senderPubKey,
+      recipientPubKey: envelope.recipientPubKey,
+      timestamp: envelope.timestamp,
+      nonce: envelope.nonce,
+      ciphertext: envelope.ciphertext,
+    }),
+  );
+}
+
+/**
+ * Encrypts and domain-signs a v2 protocol envelope using AEAD XChaCha20-Poly1305
+ * with header-bound AAD, fixed bucket padding, and `uqzera:msg:v2` Ed25519 signing.
+ */
+export async function encryptEnvelopeV2(
+  payload: InnerPayload,
+  sessionKey: Uint8Array,
+  senderIdentity: Pick<IdentityKeys, "signingPublicKey" | "signingPrivateKey">,
+  recipientPubKey: string,
+  id: string,
+  timestamp = Date.now(),
+): Promise<SignedEnvelopeV2> {
+  const sodium = await initCrypto();
+  if (!isValidPayload(payload)) {
+    throw new Error("Invalid message payload or ephemeral timer.");
+  }
+  if (!id || !recipientPubKey || !Number.isSafeInteger(timestamp) || timestamp < 0) {
+    throw new Error("Envelope v2 metadata is invalid.");
+  }
+  const senderPubKey = encodeBytes(senderIdentity.signingPublicKey);
+  const meta: AeadMetadata = {
+    senderPubKey,
+    recipientPubKey,
+    messageId: id,
+    protocolVersion: "v2",
+    timestamp,
+  };
+  const plaintext = textEncoder.encode(JSON.stringify(payload));
+  try {
+    const { nonce, ciphertext } = await encryptAeadV2(plaintext, sessionKey, meta);
+    const unsigned: Omit<SignedEnvelopeV2, "signature"> = {
+      protocolVersion: "v2",
+      id,
+      senderPubKey,
+      recipientPubKey,
+      timestamp,
+      nonce: encodeBytes(nonce),
+      ciphertext: encodeBytes(ciphertext),
+    };
+    const signature = await signWithDomain(
+      "uqzera:msg:v2",
+      buildEnvelopeV2SignatureBytes(unsigned),
+      senderIdentity.signingPrivateKey,
+    );
+    return {
+      ...unsigned,
+      signature: encodeBytes(signature),
+    };
+  } finally {
+    zeroMemory(plaintext, sodium);
+  }
+}
+
+/**
+ * Verifies domain-separated Ed25519 signature, rejects replayed (sender, id)
+ * envelopes, and decrypts AEAD v2 ciphertext with header-bound AAD.
+ */
+export async function decryptEnvelopeV2(
+  envelope: SignedEnvelopeV2,
+  sessionKey: Uint8Array,
+): Promise<InnerPayload> {
+  const sodium = await initCrypto();
+  if (
+    envelope.protocolVersion !== "v2" ||
+    !envelope.id ||
+    !envelope.senderPubKey ||
+    !envelope.recipientPubKey ||
+    !Number.isSafeInteger(envelope.timestamp) ||
+    envelope.timestamp < 0
+  ) {
+    throw new Error("Envelope v2 has invalid metadata.");
+  }
+  const senderSigningKey = decodeBytes(envelope.senderPubKey);
+  const signature = decodeBytes(envelope.signature);
+  const unsigned: Omit<SignedEnvelopeV2, "signature"> = {
+    protocolVersion: "v2",
+    id: envelope.id,
+    senderPubKey: envelope.senderPubKey,
+    recipientPubKey: envelope.recipientPubKey,
+    timestamp: envelope.timestamp,
+    nonce: envelope.nonce,
+    ciphertext: envelope.ciphertext,
+  };
+  const sigValid = await verifyWithDomain(
+    "uqzera:msg:v2",
+    buildEnvelopeV2SignatureBytes(unsigned),
+    signature,
+    senderSigningKey,
+  );
+  if (!sigValid) {
+    throw new Error("Envelope v2 signature is invalid.");
+  }
+  if (seenEnvelopes.checkAndRecord(envelope.senderPubKey, envelope.id)) {
+    throw new Error("Replayed v2 envelope detected.");
+  }
+  const meta: AeadMetadata = {
+    senderPubKey: envelope.senderPubKey,
+    recipientPubKey: envelope.recipientPubKey,
+    messageId: envelope.id,
+    protocolVersion: "v2",
+    timestamp: envelope.timestamp,
+  };
+  let plaintext: Uint8Array | undefined;
+  try {
+    plaintext = await decryptAeadV2(
+      decodeBytes(envelope.ciphertext),
+      decodeBytes(envelope.nonce),
+      sessionKey,
+      meta,
+    );
+    const parsed: unknown = JSON.parse(decodeUtf8(plaintext));
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("type" in parsed) ||
+      !("content" in parsed) ||
+      (parsed.type !== "text" &&
+        parsed.type !== "image" &&
+        parsed.type !== "file" &&
+        parsed.type !== "system") ||
+      typeof parsed.content !== "string" ||
+      parsed.content.length > 10_000_000
+    ) {
+      throw new Error("Envelope v2 contains an invalid message payload.");
+    }
+    const payload: InnerPayload = {
+      type: parsed.type,
+      content: parsed.content,
+    };
+    if ("ephemeralTimer" in parsed && typeof parsed.ephemeralTimer === "number") {
+      payload.ephemeralTimer = parsed.ephemeralTimer;
+    }
+    if ("attachment" in parsed && parsed.attachment !== undefined) {
+      if (!isValidAttachment(parsed.attachment)) {
+        throw new Error("Envelope v2 contains an invalid attachment.");
+      }
+      payload.attachment = parsed.attachment;
+    }
+    if ("replyTo" in parsed && parsed.replyTo !== undefined) {
+      if (!isValidReplyRef(parsed.replyTo)) {
+        throw new Error("Envelope v2 contains an invalid reply reference.");
+      }
+      payload.replyTo = parsed.replyTo;
+    }
+    return payload;
+  } finally {
+    zeroMemory(plaintext, sodium);
   }
 }

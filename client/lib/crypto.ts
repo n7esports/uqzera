@@ -13,11 +13,13 @@ export interface EncryptedPayload {
 type Sodium = typeof import("libsodium-wrappers-sumo").default;
 
 let initialization: Promise<Sodium> | undefined;
+let loadedSodium: Sodium | undefined;
 
 export function initCrypto(): Promise<Sodium> {
   initialization ??= import("libsodium-wrappers-sumo")
     .then(async ({ default: sodium }) => {
       await sodium.ready;
+      loadedSodium = sodium;
       return sodium;
     })
     .catch((error) => {
@@ -25,6 +27,27 @@ export function initCrypto(): Promise<Sodium> {
       throw error;
     });
   return initialization;
+}
+
+/**
+ * Zeroes a sensitive Uint8Array using libsodium's `memzero` when available,
+ * falling back to `.fill(0)` for cross-realm jsdom Uint8Arrays or before
+ * libsodium initialization.
+ */
+export function zeroMemory(
+  buf: Uint8Array | undefined | null,
+  sodium: Sodium | undefined = loadedSodium,
+): void {
+  if (!buf || buf.byteLength === 0) return;
+  if (sodium) {
+    try {
+      sodium.memzero(buf);
+      return;
+    } catch {
+      // Cross-realm Uint8Array (e.g. jsdom) or unsupported buffer type: fall back.
+    }
+  }
+  buf.fill(0);
 }
 
 export async function generateIdentity(): Promise<IdentityKeys> {
