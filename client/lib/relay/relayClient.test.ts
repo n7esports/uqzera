@@ -316,4 +316,54 @@ describe("WebSocketRelayClient", () => {
     await secondPublish;
     expect(tokenProvider).toHaveBeenCalledTimes(2);
   });
+
+  it("binds subscribe and ack frames to server challenge nonce and fetches fresh token on reconnect", async () => {
+    let callCount = 0;
+    const tokenProvider = vi.fn(async () => {
+      callCount += 1;
+      return {
+        token: `v1.9999999999999.${"0".repeat(31)}${callCount}.sig${callCount}`,
+        expiresAt: Date.now() + 300_000,
+      };
+    });
+    const client = new WebSocketRelayClient("", {
+      signer: createTestSigner(),
+      tokenProvider,
+    });
+    const connection = client.connect("wss://relay.example.test");
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await connection;
+
+    socket.message(JSON.stringify({ type: "challenge", nonce: "srv-challenge-xyz" }));
+    client.subscribe("channel-1", vi.fn());
+    await vi.waitFor(() => expect(sentMessages(socket)).toHaveLength(1));
+    expect(sentMessages(socket)[0]).toMatchObject({
+      type: "subscribe",
+      recipientPubKey: "channel-1",
+      challenge: "srv-challenge-xyz",
+    });
+
+    const packet = makeSignedEnvelopePacket("message-ch", "channel-1");
+    socket.message(JSON.stringify({ type: "message", packet }));
+    const ackPromise = client.ack("message-ch");
+    await vi.waitFor(() => expect(sentMessages(socket)).toHaveLength(2));
+    const ackReq = sentMessages(socket)[1];
+    expect(ackReq).toMatchObject({
+      type: "ack",
+      messageId: "message-ch",
+      challenge: "srv-challenge-xyz",
+    });
+    socket.message(JSON.stringify({ id: ackReq.id, status: "ok" }));
+    await ackPromise;
+
+    // Disconnect and reconnect must fetch a fresh single-use token.
+    vi.useFakeTimers();
+    socket.close();
+    vi.advanceTimersByTime(500);
+    await vi.runAllTimersAsync();
+    expect(tokenProvider).toHaveBeenCalledTimes(2);
+  });
 });
+

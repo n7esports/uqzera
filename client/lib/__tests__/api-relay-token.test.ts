@@ -46,7 +46,7 @@ describe("POST /api/relay/token", () => {
     vi.stubEnv("UQZERA_RELAY_TOKEN", "");
     vi.stubEnv("SESSION_SECRET", SESSION_SECRET);
 
-    const res = await POST(makeRequest());
+    const res = await POST(makeRequest(undefined, nextIp(), "http://localhost:3000"));
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.json()).toEqual({ token: null, expiresAt: null });
@@ -88,15 +88,16 @@ describe("POST /api/relay/token", () => {
     }
   });
 
-  it("allows missing/null Origin (mobile apps, proxies)", async () => {
+  it("rejects missing, empty, or null Origin headers with 403", async () => {
     vi.stubEnv("UQZERA_RELAY_TOKEN", RELAY_SECRET);
     vi.stubEnv("NODE_ENV", "production");
 
-    const res = await POST(makeRequest(undefined, nextIp(), null as any));
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toBe("no-store");
-    const { token } = (await res.json()) as { token: string; expiresAt: number };
-    expect(token).toMatch(/^v1\.\d+\.[0-9a-f]{32}\.[A-Za-z0-9_-]+$/);
+    for (const badOrigin of [undefined, "", "null"]) {
+      const res = await POST(makeRequest(undefined, nextIp(), badOrigin));
+      expect(res.status).toBe(403);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(await res.json()).toEqual({ error: "Origin not allowed" });
+    }
   });
 
   it("mints a valid token in production with UQZERA_RELAY_TOKEN set and NO uqzera_session cookie", async () => {
@@ -176,7 +177,7 @@ describe("POST /api/relay/token", () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("UQZERA_RELAY_TOKEN", "   ");
 
-    const res = await POST(makeRequest());
+    const res = await POST(makeRequest(undefined, nextIp(), "https://uqzera.vercel.app"));
     expect(res.status).toBe(503);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.json()).toEqual({
@@ -188,7 +189,7 @@ describe("POST /api/relay/token", () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("UQZERA_RELAY_TOKEN", "");
 
-    const res = await POST(makeRequest());
+    const res = await POST(makeRequest(undefined, nextIp(), "http://localhost:3000"));
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(await res.json()).toEqual({ token: null, expiresAt: null });

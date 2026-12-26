@@ -1,16 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ChatView } from "../../../components/ChatView";
 import { startChatServices, useChatStore } from "../../../store/useChatStore";
 
-export default function ChatRoute({
-  params,
-}: {
-  params: { chatId: string };
-}) {
+export default function ChatRoute() {
   const router = useRouter();
+  const params = useParams<{ chatId: string }>();
+  const chatId = Array.isArray(params?.chatId) ? params.chatId[0] : (params?.chatId ?? "");
   const setActiveChat = useChatStore((state) => state.setActiveChat);
 
   useEffect(() => {
@@ -18,8 +16,8 @@ export default function ChatRoute({
   }, []);
 
   useEffect(() => {
-    if (params.chatId) setActiveChat(params.chatId);
-  }, [params.chatId, setActiveChat]);
+    if (chatId) setActiveChat(chatId);
+  }, [chatId, setActiveChat]);
 
-  return <ChatView chatId={params.chatId} onBack={() => router.push("/chats")} />;
+  return <ChatView chatId={chatId} onBack={() => router.push("/chats")} />;
 }

@@ -3,8 +3,10 @@ import {
   decryptVaultPayload,
   encryptVaultPayload,
   initCrypto,
+  zeroMemory,
   type IdentityKeys,
 } from "./crypto";
+import { withVaultLock } from "./securityHardening";
 
 const WRAPPED_VAULT_KEY_STORAGE = "cloak.vault-key.v1";
 
@@ -336,8 +338,8 @@ export async function wrapVaultKey(key: Uint8Array): Promise<WrappedVaultKeyEnve
       aad: WRAPPER_KEY_AAD_TAG,
     };
   } finally {
-    keyBuffer.fill(0);
-    iv.fill(0);
+    zeroMemory(keyBuffer);
+    zeroMemory(iv);
   }
 }
 
@@ -367,7 +369,7 @@ export async function unwrapVaultKey(envelope: WrappedVaultKeyEnvelope): Promise
       return new Uint8Array(plaintext);
     }
   } finally {
-    iv.fill(0);
+    zeroMemory(iv);
   }
 }
 
@@ -472,69 +474,71 @@ async function hasPersistedIdentity(): Promise<boolean> {
 }
 
 export async function getOrCreateLocalVaultKey(): Promise<Uint8Array> {
-  while (localVaultKeyInFlight) {
-    await localVaultKeyInFlight.catch(() => {});
-  }
+  return withVaultLock(async () => {
+    while (localVaultKeyInFlight) {
+      await localVaultKeyInFlight.catch(() => {});
+    }
 
-  let releaseLock!: () => void;
-  const lock = new Promise<void>((resolve) => {
-    releaseLock = resolve;
-  });
-  localVaultKeyInFlight = lock;
+    let releaseLock!: () => void;
+    const lock = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    localVaultKeyInFlight = lock;
 
-  try {
-    let existing: Uint8Array | null = null;
     try {
-      existing = await readLocalVaultKey();
-    } catch (error) {
-      if (error instanceof VaultCorruptionError && !(await hasPersistedIdentity())) {
-        // Fresh tab or partial write where no encrypted identity exists yet:
-        // safely clear the orphaned/corrupted wrapper entry and mint a new key.
+      let existing: Uint8Array | null = null;
+      try {
+        existing = await readLocalVaultKey();
+      } catch (error) {
+        if (error instanceof VaultCorruptionError && !(await hasPersistedIdentity())) {
+          // Fresh tab or partial write where no encrypted identity exists yet:
+          // safely clear the orphaned/corrupted wrapper entry and mint a new key.
+          try {
+            clearLocalVaultKey();
+          } catch {
+            // Best-effort cleanup of stale localStorage mirror.
+          }
+          try {
+            await idbDeleteWrapperDatabase();
+          } catch {
+            // Best-effort cleanup of stale wrapper IndexedDB store.
+          }
+          existing = null;
+        } else {
+          throw error;
+        }
+      }
+      if (existing) return existing;
+      if (typeof window === "undefined") {
+        throw new Error("Vault key storage is unavailable in this environment.");
+      }
+      const sodium = await initCrypto();
+      const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
+      try {
+        const wrapped = await wrapVaultKey(key);
+        await writeWrappedVaultKeyToIdb(wrapped);
+        try {
+          window.localStorage.setItem(WRAPPED_VAULT_KEY_STORAGE, JSON.stringify(wrapped));
+        } catch {
+          // IndexedDB is the primary persistence layer; localStorage mirror is best-effort.
+        }
+        return key;
+      } catch (error) {
+        zeroMemory(key, sodium);
         try {
           clearLocalVaultKey();
         } catch {
-          // Best-effort cleanup of stale localStorage mirror.
+          // Ignore cleanup errors on failure path.
         }
-        try {
-          await idbDeleteWrapperDatabase();
-        } catch {
-          // Best-effort cleanup of stale wrapper IndexedDB store.
-        }
-        existing = null;
-      } else {
-        throw error;
+        throw rethrowVaultStorageError(error);
       }
-    }
-    if (existing) return existing;
-    if (typeof window === "undefined") {
-      throw new Error("Vault key storage is unavailable in this environment.");
-    }
-    const sodium = await initCrypto();
-    const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
-    try {
-      const wrapped = await wrapVaultKey(key);
-      await writeWrappedVaultKeyToIdb(wrapped);
-      try {
-        window.localStorage.setItem(WRAPPED_VAULT_KEY_STORAGE, JSON.stringify(wrapped));
-      } catch {
-        // IndexedDB is the primary persistence layer; localStorage mirror is best-effort.
+    } finally {
+      if (localVaultKeyInFlight === lock) {
+        localVaultKeyInFlight = null;
       }
-      return key;
-    } catch (error) {
-      key.fill(0);
-      try {
-        clearLocalVaultKey();
-      } catch {
-        // Ignore cleanup errors on failure path.
-      }
-      throw rethrowVaultStorageError(error);
+      releaseLock();
     }
-  } finally {
-    if (localVaultKeyInFlight === lock) {
-      localVaultKeyInFlight = null;
-    }
-    releaseLock();
-  }
+  }, "uqzera-vault-key-lock");
 }
 
 export function clearLocalVaultKey(): void {
@@ -601,7 +605,7 @@ function decodeIdentity(
   };
 }
 
-export async function saveIdentityWithVaultKey(
+async function saveIdentityWithVaultKeyUnlocked(
   identity: IdentityKeys,
   vaultKey: Uint8Array,
 ): Promise<void> {
@@ -616,14 +620,22 @@ export async function saveIdentityWithVaultKey(
       createdAt: Date.now(),
     });
   } finally {
-    plaintext.fill(0);
+    zeroMemory(plaintext, sodium);
   }
+}
+
+export async function saveIdentityWithVaultKey(
+  identity: IdentityKeys,
+  vaultKey: Uint8Array,
+): Promise<void> {
+  return withVaultLock(() => saveIdentityWithVaultKeyUnlocked(identity, vaultKey));
 }
 
 export async function decryptIdentityWithVaultKey(
   record: VaultRecord,
   vaultKey: Uint8Array,
 ): Promise<IdentityKeys> {
+  const sodium = await initCrypto();
   let plaintext: Uint8Array;
   try {
     plaintext = await decryptVaultPayload(
@@ -635,11 +647,11 @@ export async function decryptIdentityWithVaultKey(
     throw new VaultKeyMismatchError();
   }
   try {
-    return decodeIdentity(plaintext, await initCrypto());
+    return decodeIdentity(plaintext, sodium);
   } catch {
     throw new VaultKeyMismatchError();
   } finally {
-    plaintext.fill(0);
+    zeroMemory(plaintext, sodium);
   }
 }
 
@@ -653,22 +665,24 @@ export async function getOrCreateDeviceIdentity(
   if (typeof window === "undefined") {
     throw new Error("Device identity storage is unavailable during SSR.");
   }
-  await database.open();
-  const existing = await database.vault.get("primary");
-  if (existing) {
-    return decryptIdentityWithVaultKey(existing, vaultKey);
-  }
-  const sodium = await initCrypto();
-  const signing = sodium.crypto_sign_keypair();
-  const encryption = sodium.crypto_box_keypair();
-  const identity: IdentityKeys = {
-    signingPublicKey: signing.publicKey,
-    signingPrivateKey: signing.privateKey,
-    encryptionPublicKey: encryption.publicKey,
-    encryptionPrivateKey: encryption.privateKey,
-  };
-  await saveIdentityWithVaultKey(identity, vaultKey);
-  return identity;
+  return withVaultLock(async () => {
+    await database.open();
+    const existing = await database.vault.get("primary");
+    if (existing) {
+      return decryptIdentityWithVaultKey(existing, vaultKey);
+    }
+    const sodium = await initCrypto();
+    const signing = sodium.crypto_sign_keypair();
+    const encryption = sodium.crypto_box_keypair();
+    const identity: IdentityKeys = {
+      signingPublicKey: signing.publicKey,
+      signingPrivateKey: signing.privateKey,
+      encryptionPublicKey: encryption.publicKey,
+      encryptionPrivateKey: encryption.privateKey,
+    };
+    await saveIdentityWithVaultKeyUnlocked(identity, vaultKey);
+    return identity;
+  });
 }
 
 // F-10/F-11 (client-side replacement for the deleted /api/data/export route):

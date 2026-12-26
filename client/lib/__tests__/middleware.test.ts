@@ -58,6 +58,86 @@ describe("hardened client/middleware.ts", () => {
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
   });
 
+  it("omits wildcard https:/wss: in connect-src and enforces strict nonce script-src", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    const res = await middleware(makeRequest("https://uqzera.vercel.app/chats"));
+    const csp = res.headers.get("Content-Security-Policy") ?? "";
+    const nonce = res.headers.get("x-nonce");
+
+    expect(nonce).toBeTruthy();
+    expect(csp).toContain(
+      `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`,
+    );
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+
+    const connectSrc =
+      csp
+        .split(";")
+        .map((d) => d.trim())
+        .find((d) => d.startsWith("connect-src ")) ?? "";
+    expect(connectSrc).toContain("'self'");
+    expect(connectSrc).toContain("https://uqzera-private-messenger.onrender.com");
+    expect(connectSrc).toContain("wss://uqzera-private-messenger.onrender.com");
+    expect(connectSrc).not.toMatch(/\bhttps:(?!\/\/)/);
+    expect(connectSrc).not.toMatch(/\bwss:(?!\/\/)/);
+    expect(connectSrc).not.toContain("http://localhost:*");
+  });
+
+  it("allows at most one strictly validated custom relay origin from uqzera_relay_origin cookie", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    const res = await middleware(
+      makeRequest("https://uqzera.vercel.app/chats", {
+        cookie: `uqzera_relay_origin=${encodeURIComponent("wss://relay.custom.example:8443")}`,
+      }),
+    );
+    const csp = res.headers.get("Content-Security-Policy") ?? "";
+    const connectSrc =
+      csp
+        .split(";")
+        .map((d) => d.trim())
+        .find((d) => d.startsWith("connect-src ")) ?? "";
+
+    expect(connectSrc).toContain("https://relay.custom.example:8443");
+    expect(connectSrc).toContain("wss://relay.custom.example:8443");
+    expect(connectSrc).not.toMatch(/\bhttps:(?!\/\/)/);
+    expect(connectSrc).not.toMatch(/\bwss:(?!\/\/)/);
+  });
+
+  it("rejects malformed, non-TLS, path-bearing, or injected uqzera_relay_origin cookie values", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    const badValues = [
+      "http://insecure.example.com",
+      "ws://insecure.example.com",
+      "https://evil.example.com/path",
+      "https://evil.example.com?foo=bar",
+      "https://evil.example.com#hash",
+      "https://user:pass@evil.example.com",
+      "https://evil.example.com https://second.example.com",
+      "https://evil.example.com; script-src 'unsafe-inline'",
+      "javascript:alert(1)",
+      "not-a-url",
+    ];
+
+    for (const bad of badValues) {
+      const res = await middleware(
+        makeRequest("https://uqzera.vercel.app/chats", {
+          cookie: `uqzera_relay_origin=${encodeURIComponent(bad)}`,
+        }),
+      );
+      const csp = res.headers.get("Content-Security-Policy") ?? "";
+      expect(csp).not.toContain("evil.example.com");
+      expect(csp).not.toContain("insecure.example.com");
+      expect(csp).not.toContain("second.example.com");
+      expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    }
+  });
+
   it("redirects removed /lock, /unlock, /setup, and /onboarding routes to /chats with security headers", async () => {
     vi.stubEnv("NODE_ENV", "production");
 

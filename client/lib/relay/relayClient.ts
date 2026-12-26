@@ -86,6 +86,7 @@ export class WebSocketRelayClient implements RelayClient {
   private tokenProvider: RelayTokenProvider | null;
   private cachedToken: { token: string; expiresAt: number } | null = null;
   private tokenPromise: Promise<string | null> | null = null;
+  private serverChallenge: string | null = null;
   private connectEpoch = 0;
   private readonly statusListeners = new Set<
     (_status: RelayStatus) => void
@@ -128,6 +129,8 @@ export class WebSocketRelayClient implements RelayClient {
     const urlChanged = this.url !== nextUrl;
     if (urlChanged) {
       this.connectEpoch += 1;
+      this.cachedToken = null;
+      this.serverChallenge = null;
       if (this.socket) {
         const previousSocket = this.socket;
         this.socket = null;
@@ -237,8 +240,11 @@ export class WebSocketRelayClient implements RelayClient {
     }
     const id = crypto.randomUUID();
     const timestamp = Date.now();
+    const challenge = this.serverChallenge;
     const canonical = textEncoder.encode(
-      `ack:${id}:${recipientPubKey}:${msgId}:${timestamp}`,
+      challenge
+        ? `ack:${id}:${recipientPubKey}:${msgId}:${timestamp}:${challenge}`
+        : `ack:${id}:${recipientPubKey}:${msgId}:${timestamp}`,
     );
     const signature = bytesToBase64(await this.signer.sign(canonical));
     await this.sendRequest(
@@ -248,6 +254,7 @@ export class WebSocketRelayClient implements RelayClient {
         recipientPubKey,
         timestamp,
         signature,
+        ...(challenge ? { challenge } : {}),
       },
       id,
     );
@@ -351,6 +358,8 @@ export class WebSocketRelayClient implements RelayClient {
   private disconnect(socket: WebSocket): void {
     if (this.socket !== socket) return;
     this.socket = null;
+    this.cachedToken = null;
+    this.serverChallenge = null;
     this.setStatus("disconnected");
     this.scheduleReconnect();
   }
@@ -364,7 +373,7 @@ export class WebSocketRelayClient implements RelayClient {
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      void this.openSocket().catch(() => {});
+      void this.connect(this.url).catch(() => {});
     }, delay);
   }
 
@@ -431,6 +440,14 @@ export class WebSocketRelayClient implements RelayClient {
 
     if (!isRecord(parsed)) return;
     if (
+      parsed.type === "challenge" &&
+      typeof parsed.nonce === "string" &&
+      parsed.nonce.length > 0
+    ) {
+      this.serverChallenge = parsed.nonce;
+      return;
+    }
+    if (
       parsed.status === "error" &&
       parsed.message === "Relay authentication failed"
     ) {
@@ -486,7 +503,12 @@ export class WebSocketRelayClient implements RelayClient {
     if (!this.signer) return;
     const id = crypto.randomUUID();
     const timestamp = Date.now();
-    const canonical = textEncoder.encode(`subscribe:${id}:${channelId}:${timestamp}`);
+    const challenge = this.serverChallenge;
+    const canonical = textEncoder.encode(
+      challenge
+        ? `subscribe:${id}:${channelId}:${timestamp}:${challenge}`
+        : `subscribe:${id}:${channelId}:${timestamp}`,
+    );
     const maybeSig = this.signer.sign(canonical);
     const cachedToken = this.getCachedAuthToken();
 
@@ -498,6 +520,7 @@ export class WebSocketRelayClient implements RelayClient {
         recipientPubKey: channelId,
         timestamp,
         signature: bytesToBase64(sigBytes),
+        ...(challenge ? { challenge } : {}),
       };
       if (token) payload.authToken = token;
       try {

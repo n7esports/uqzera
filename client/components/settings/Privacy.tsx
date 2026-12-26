@@ -22,7 +22,10 @@ import { TAB_DISGUISE_PRESETS } from "../../lib/tabDisguise";
 import { triggerQuickHide } from "../providers/WorkspaceEffectsProvider";
 import {
   createAppLockRecord,
+  disableAppLockWebAuthn,
+  isWebAuthnSupported,
   loadAppLockRecord,
+  registerAppLockWebAuthn,
   saveAppLockRecord,
 } from "../../lib/appLock";
 
@@ -365,16 +368,27 @@ function AppLockCard() {
   const [pin, setPin] = useState("");
   const [duressPin, setDuressPin] = useState("");
   const [hasSavedPin, setHasSavedPin] = useState<boolean>(() => Boolean(loadAppLockRecord()));
+  const [webAuthnEnabled, setWebAuthnEnabled] = useState<boolean>(() => {
+    const rec = loadAppLockRecord();
+    return Boolean(rec?.webAuthnEnabled && rec?.webAuthnCredentialId);
+  });
+  const [webAuthnBusy, setWebAuthnBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(() =>
     loadAppLockRecord() ? "App Lock PIN configured locally." : null,
   );
   const [error, setError] = useState<string | null>(null);
+  const webAuthnAvailable = isWebAuthnSupported();
 
   const handleSavePin = async () => {
     setError(null);
     setStatus(null);
     try {
+      const existing = loadAppLockRecord();
       const record = await createAppLockRecord(pin.trim(), duressPin.trim() || undefined);
+      if (existing?.webAuthnEnabled && existing.webAuthnCredentialId) {
+        record.webAuthnEnabled = true;
+        record.webAuthnCredentialId = existing.webAuthnCredentialId;
+      }
       saveAppLockRecord(record);
       setHasSavedPin(true);
       setAppLockEnabled(true);
@@ -393,9 +407,32 @@ function AppLockCard() {
   const handleClearPin = () => {
     saveAppLockRecord(null);
     setHasSavedPin(false);
+    setWebAuthnEnabled(false);
     setAppLockEnabled(false);
     setStatus("App Lock removed.");
     setError(null);
+  };
+
+  const handleToggleWebAuthn = async () => {
+    if (webAuthnBusy) return;
+    setError(null);
+    setStatus(null);
+    if (webAuthnEnabled) {
+      disableAppLockWebAuthn();
+      setWebAuthnEnabled(false);
+      setStatus("Passkey unlock disabled.");
+      return;
+    }
+    setWebAuthnBusy(true);
+    try {
+      await registerAppLockWebAuthn();
+      setWebAuthnEnabled(true);
+      setStatus("Passkey unlock registered locally.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not register Passkey.");
+    } finally {
+      setWebAuthnBusy(false);
+    }
   };
 
   const lockActive = hasSavedPin && appLockEnabled;
@@ -482,6 +519,32 @@ function AppLockCard() {
           </button>
         </div>
       </div>
+
+      {lockActive && webAuthnAvailable && (
+        <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[var(--text-primary)]">
+              Passkey / Biometric Unlock
+            </p>
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Use local device biometrics or a passkey to unlock alongside your PIN.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="toggle-webauthn-applock"
+            disabled={webAuthnBusy}
+            onClick={() => void handleToggleWebAuthn()}
+            className="shrink-0 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)] disabled:opacity-50"
+          >
+            {webAuthnBusy
+              ? "Waiting..."
+              : webAuthnEnabled
+                ? "Disable Passkey"
+                : "Register Passkey"}
+          </button>
+        </div>
+      )}
 
       {error && <p className="text-xs text-[var(--danger)]">{error}</p>}
       {status && <p className="text-xs text-[#10B981]">{status}</p>}

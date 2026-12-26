@@ -1,3 +1,4 @@
+import { zeroMemory } from "./crypto";
 import {
   database,
   getOrCreateLocalVaultKey,
@@ -25,7 +26,7 @@ function trackDEK(dek: Uint8Array): Uint8Array {
 }
 
 export function clearDEKMemory(): void {
-  for (const dek of activeDEKs) dek.fill(0);
+  for (const dek of activeDEKs) zeroMemory(dek);
   activeDEKs.clear();
 }
 
@@ -64,7 +65,7 @@ async function importAESKey(
   try {
     return await crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, usages);
   } finally {
-    new Uint8Array(keyBytes).fill(0);
+    zeroMemory(new Uint8Array(keyBytes));
   }
 }
 
@@ -87,7 +88,7 @@ async function encryptWithKey(
     );
     return { nonce, ciphertext: new Uint8Array(ciphertext) };
   } finally {
-    new Uint8Array(plaintextCopy).fill(0);
+    zeroMemory(new Uint8Array(plaintextCopy));
   }
 }
 
@@ -115,7 +116,7 @@ async function deriveScopeTagKey(dek: Uint8Array): Promise<CryptoKey> {
   try {
     hkdfKey = await crypto.subtle.importKey("raw", dekCopy, "HKDF", false, ["deriveKey"]);
   } finally {
-    new Uint8Array(dekCopy).fill(0);
+    zeroMemory(new Uint8Array(dekCopy));
   }
   return crypto.subtle.deriveKey(
     {

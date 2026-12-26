@@ -5,6 +5,44 @@ import { Activity, Check, Copy, Radio, RefreshCw, ShieldCheck } from "lucide-rea
 import { useSettingsStore, type AutoReconnectPolicy } from "../../store/useSettingsStore";
 import { useChatStore } from "../../store/useChatStore";
 import { useVaultStore } from "../../store/useVaultStore";
+import { copyWithAutoClear } from "../../lib/securityHardening";
+
+const DEFAULT_RELAY_URL = "wss://uqzera-private-messenger.onrender.com/";
+const DEFAULT_RELAY_HOST = "uqzera-private-messenger.onrender.com";
+const RELAY_ORIGIN_COOKIE = "uqzera_relay_origin";
+
+function syncRelayOriginCookie(rawUrl: string | null): void {
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+  const secureFlag = window.location.protocol === "https:" ? "; Secure" : "";
+  if (!rawUrl) {
+    document.cookie = `${RELAY_ORIGIN_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag}`;
+    return;
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("?") || trimmed.includes("#")) {
+    document.cookie = `${RELAY_ORIGIN_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag}`;
+    return;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const validScheme = parsed.protocol === "https:" || parsed.protocol === "wss:";
+    const noPath = parsed.pathname === "" || parsed.pathname === "/";
+    const noCreds = !parsed.username && !parsed.password;
+    const noExtras = !parsed.search && !parsed.hash;
+    if (!validScheme || !noPath || !noCreds || !noExtras || !parsed.hostname) {
+      document.cookie = `${RELAY_ORIGIN_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag}`;
+      return;
+    }
+    if (parsed.host === DEFAULT_RELAY_HOST) {
+      document.cookie = `${RELAY_ORIGIN_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag}`;
+      return;
+    }
+    const originValue = encodeURIComponent(`https://${parsed.host}`);
+    document.cookie = `${RELAY_ORIGIN_COOKIE}=${originValue}; Path=/; SameSite=Lax${secureFlag}`;
+  } catch {
+    document.cookie = `${RELAY_ORIGIN_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag}`;
+  }
+}
 
 export default function NetworkRelay() {
   const relayUrl = useSettingsStore((s) => s.relayUrl);
@@ -42,16 +80,21 @@ export default function NetworkRelay() {
     const trimmed = urlDraft.trim();
     if (!trimmed) return;
     setRelayUrl(trimmed);
+    syncRelayOriginCookie(trimmed);
+  };
+
+  const handleResetRelay = () => {
+    setUrlDraft(DEFAULT_RELAY_URL);
+    setRelayUrl(DEFAULT_RELAY_URL);
+    syncRelayOriginCookie(null);
   };
 
   const handleCopyFingerprint = async () => {
     if (!popHex) return;
-    try {
-      await navigator.clipboard.writeText(popHex);
+    const { copied } = await copyWithAutoClear(popHex);
+    if (copied) {
       setCopiedFp(true);
       setTimeout(() => setCopiedFp(false), 1500);
-    } catch {
-      // ignore clipboard errors
     }
   };
 
@@ -135,6 +178,13 @@ export default function NetworkRelay() {
             className="rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-semibold text-[#04140E] hover:opacity-90 transition-opacity"
           >
             Save
+          </button>
+          <button
+            type="button"
+            onClick={handleResetRelay}
+            className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+          >
+            Reset
           </button>
         </div>
 

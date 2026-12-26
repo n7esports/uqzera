@@ -549,6 +549,10 @@ function PersistentStorageAndWipeCard() {
     setWipeStatus("Wiping local workspace...");
     try {
       await useVaultStore.getState().resetLocalIdentity();
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
       if (typeof caches !== "undefined") {
         const keys = await caches.keys();
         await Promise.all(keys.map((k) => caches.delete(k)));
@@ -556,7 +560,7 @@ function PersistentStorageAndWipeCard() {
       if (typeof window !== "undefined") {
         window.localStorage.clear();
       }
-      setWipeStatus("Local storage, keys, and caches wiped cleanly.");
+      setWipeStatus("Local storage, keys, service workers, and caches wiped cleanly.");
     } catch {
       setWipeStatus("Wipe completed with partial browser restrictions.");
     }

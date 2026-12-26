@@ -112,7 +112,7 @@ test("processRelayRequest enforces Ed25519 proof-of-possession on subscribe and 
       recipientPubKey: id.publicKeyB64,
       timestamp: ts,
       signature: wrong.signMessage(`ack:ack-1:${id.publicKeyB64}:msg-1:${ts}`),
-      authToken,
+      authToken: mintShortLivedToken(configured, Date.now() + 60_000),
     },
     (res) => {
       ackBad = res;
@@ -129,7 +129,7 @@ test("processRelayRequest enforces Ed25519 proof-of-possession on subscribe and 
       recipientPubKey: id.publicKeyB64,
       timestamp: ts,
       signature: id.signMessage(`ack:ack-2:${id.publicKeyB64}:msg-1:${ts}`),
-      authToken,
+      authToken: mintShortLivedToken(configured, Date.now() + 60_000),
     },
     (res) => {
       ackOk = res;
@@ -216,7 +216,7 @@ test("processRelayRequest forwards signed read receipts unmodified with recipien
       senderEncryptionPubKey: recipient.publicKeyB64,
       timestamp: ts,
       signature: "sig-test",
-      authToken,
+      authToken: mintShortLivedToken(configured, Date.now() + 60_000),
     },
     (res) => {
       rcptAck = res;
