@@ -14,13 +14,20 @@ import {
   storeEncryptedRow,
 } from "../lib/dek";
 import {
+  assertVaultOperationPermitted,
+  evaluateVaultRecoveryState,
+  finalizeRecoveryKit,
   getOrCreateDeviceIdentity,
+  prepareRecoveryKit,
+  readProvisionalRecoveryKitStaging,
   registerVaultWipeCleanup,
   saveIdentityWithVaultKey,
   VaultCorruptionError,
   VaultKeyMismatchError,
   VaultStoragePermissionError,
   wipeVaultDatabase,
+  type PreparedRecoveryKit,
+  type VaultRecoveryLifecycleState,
 } from "../lib/vault";
 import {
   validateVaultProfile,
@@ -36,6 +43,7 @@ import {
 
 const PROFILE_TABLE = "vaultProfile";
 const PROFILE_ID = "primary";
+export const FINALIZED_RECOVERY_KIT_STORAGE_KEY = "uqzera.vault.finalized_rk_id";
 
 export type VaultInitErrorCode =
   | "key_mismatch"
@@ -56,8 +64,11 @@ interface VaultState {
   witnessWarning: string | null;
   trustedWitnessSth: SignedTreeHead | null;
   witnessEquivocationEvidence: EquivocationEvidence | null;
+  recoveryState: VaultRecoveryLifecycleState;
+  provisionalRecoveryKit: PreparedRecoveryKit | null;
+  finalizedRecoveryKitId: string | null;
   initializeVault: () => Promise<void>;
-  resetLocalIdentity: () => Promise<void>;
+  resetLocalIdentity: (_options?: { allowWhenRecoveryBlocked?: boolean }) => Promise<void>;
   setProfile: (_profile: VaultProfile) => Promise<void>;
   clearMemoryKeys: () => void;
   exportIdentity: () => Promise<string>;
@@ -76,6 +87,13 @@ interface VaultState {
     inclusionProof?: Uint8Array[] | null;
     consistencyProof?: Uint8Array[] | null;
   }) => Promise<WitnessCheckpointEvaluation>;
+  setRecoveryLifecycleState: (_state: VaultRecoveryLifecycleState) => void;
+  prepareVaultRecoveryKit: () => Promise<PreparedRecoveryKit>;
+  finalizeVaultRecoveryKit: (_params: {
+    uqzeraKeyFileBytes?: Uint8Array;
+    crockfordCode?: string;
+  }) => Promise<{ finalizedKitId: string; verifiedMethod: "file" | "crockford" }>;
+  rotateRootIdentityGuard: () => void;
 }
 
 let keyGeneration = 0;
@@ -229,8 +247,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   witnessWarning: null,
   trustedWitnessSth: null,
   witnessEquivocationEvidence: null,
+  recoveryState: "HEALTHY",
+  provisionalRecoveryKit: null,
+  finalizedRecoveryKitId: null,
   initializeVault: async () => {
     if (typeof window === "undefined") return;
+    // C-15: Never initialize an empty vault or silently overwrite encrypted OPFS/IndexedDB data
+    // while locked in RECOVERY_UNRECOVERABLE_KEY_LOSS.
+    if (get().recoveryState === "RECOVERY_UNRECOVERABLE_KEY_LOSS") {
+      assertVaultOperationPermitted("RECOVERY_UNRECOVERABLE_KEY_LOSS", "silent_wipe");
+      return;
+    }
     if (get().isReady && get().identity && get().vaultKey) return;
     if (initializePromise) return initializePromise;
 
@@ -263,6 +290,25 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         if (previous.identity && previous.identity !== identity) {
           zeroIdentity(previous.identity);
         }
+
+        let storedFinalizedKitId: string | null = null;
+        try {
+          storedFinalizedKitId = window.localStorage.getItem(FINALIZED_RECOVERY_KIT_STORAGE_KEY);
+        } catch {
+          storedFinalizedKitId = null;
+        }
+        const stagedProvisional = readProvisionalRecoveryKitStaging();
+        const nextRecoveryState: VaultRecoveryLifecycleState = stagedProvisional
+          ? evaluateVaultRecoveryState({
+              hasPersistedVaultData: true,
+              hasValidUnlockOrRootFactor: true,
+              hasFinalizedRecoverySlot: Boolean(storedFinalizedKitId),
+              hasUnfinalizedProvisionalKit: true,
+            })
+          : previous.recoveryState === "RECOVERY_CRITICAL_KIT_MISSING" && !storedFinalizedKitId
+            ? "RECOVERY_CRITICAL_KIT_MISSING"
+            : "HEALTHY";
+
         set({
           isReady: true,
           initError: null,
@@ -270,6 +316,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           vaultKey: dek,
           identity,
           profile,
+          finalizedRecoveryKitId: storedFinalizedKitId ?? previous.finalizedRecoveryKitId,
+          recoveryState: nextRecoveryState,
         });
       } catch (error) {
         if (request === keyGeneration) {
@@ -305,8 +353,17 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
     return initializePromise;
   },
-  resetLocalIdentity: async () => {
+  resetLocalIdentity: async (options) => {
     if (typeof window === "undefined") return;
+    const currentRecoveryState = get().recoveryState;
+    if (!options?.allowWhenRecoveryBlocked) {
+      if (currentRecoveryState === "RECOVERY_UNRECOVERABLE_KEY_LOSS") {
+        assertVaultOperationPermitted(currentRecoveryState, "silent_wipe");
+      }
+      if (currentRecoveryState === "RECOVERY_CRITICAL_KIT_MISSING") {
+        assertVaultOperationPermitted(currentRecoveryState, "destructive_action");
+      }
+    }
     try {
       const sqliteStore = await import("../lib/sqliteStore");
       await sqliteStore.clearStore();
@@ -322,6 +379,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       window.localStorage.removeItem("uqzera.accepted-peers.v1");
       window.localStorage.removeItem("uqzera.pending-requests.v1");
       window.localStorage.removeItem("uqzera.safety-fingerprints.v1");
+      window.localStorage.removeItem("uqzera.vault.provisional_rk");
+      window.localStorage.removeItem(FINALIZED_RECOVERY_KIT_STORAGE_KEY);
     } catch {
       // Ignore storage cleanup errors.
     }
@@ -332,6 +391,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       vaultKey: null,
       identity: null,
       profile: null,
+      recoveryState: "HEALTHY",
+      provisionalRecoveryKit: null,
+      finalizedRecoveryKitId: null,
     });
     await get().initializeVault();
   },
@@ -489,6 +551,64 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     });
     return evaluation;
   },
+  setRecoveryLifecycleState: (state) => {
+    set({ recoveryState: state });
+  },
+  prepareVaultRecoveryKit: async () => {
+    const { vaultKey, identity, deviceEpoch } = get();
+    if (!vaultKey || !identity) {
+      throw new Error("Vault keys must be initialized before generating a Recovery Kit.");
+    }
+    // Derive deterministic 16B vaultId and 32B anchor from identity public keys
+    const pubConcat = new Uint8Array(64);
+    pubConcat.set(identity.signingPublicKey.subarray(0, 32), 0);
+    pubConcat.set(identity.encryptionPublicKey.subarray(0, 32), 32);
+    const anchorBuf = await crypto.subtle.digest("SHA-256", pubConcat.buffer);
+    const anchor = new Uint8Array(anchorBuf);
+    const vaultId = anchor.subarray(0, 16);
+
+    const prepared = await prepareRecoveryKit({
+      vaultId,
+      vmkEpoch: deviceEpoch > BigInt(0) ? deviceEpoch : BigInt(1),
+      ikRoot: identity.signingPrivateKey.subarray(0, 32),
+      vmk: vaultKey,
+      anchor,
+    });
+
+    set({
+      provisionalRecoveryKit: prepared,
+      recoveryState: "RECOVERY_CRITICAL_KIT_MISSING",
+    });
+    return prepared;
+  },
+  finalizeVaultRecoveryKit: async ({ uqzeraKeyFileBytes, crockfordCode }) => {
+    const explicitStaging = get().provisionalRecoveryKit?.staging ?? readProvisionalRecoveryKitStaging();
+    const res = await finalizeRecoveryKit({
+      uqzeraKeyFileBytes,
+      crockfordCode,
+      explicitStaging,
+    });
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(FINALIZED_RECOVERY_KIT_STORAGE_KEY, res.finalizedKitId);
+      } catch {
+        // Best-effort persistence
+      }
+    }
+    set({
+      provisionalRecoveryKit: null,
+      finalizedRecoveryKitId: res.finalizedKitId,
+      recoveryState: "HEALTHY",
+    });
+    return {
+      finalizedKitId: res.finalizedKitId,
+      verifiedMethod: res.verifiedMethod,
+    };
+  },
+  rotateRootIdentityGuard: () => {
+    assertVaultOperationPermitted(get().recoveryState, "root_rotation");
+  },
 }));
 
 registerVaultWipeCleanup(() => useVaultStore.getState().clearMemoryKeys());
+

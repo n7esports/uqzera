@@ -96,7 +96,7 @@ export interface EncryptedVaultRowRecord extends EncryptedValue {
  * with an AES-GCM key that lives as a NON-EXTRACTABLE Web Crypto CryptoKey
  * inside IndexedDB. Only the wrapped (encrypted) copy ever touches
  * localStorage. An attacker who exfiltrates localStorage via XSS, a browser
- * extension, or a plaintext readout obtains a blob they cannot unwrap — the
+ * extension, or a plaintext readout obtains a blob they cannot unwrap; the
  * wrapping key cannot leave the crypto boundary of the browser and is never
  * exposed to page JavaScript. This keeps the app opening straight into chats
  * (silent unlock, no onboarding gate) while removing the single point of
@@ -295,7 +295,7 @@ let wrapperKeyInFlight: Promise<CryptoKey> | null = null;
 /**
  * Returns the non-extractable AES-GCM wrapping key, generating it once per
  * device. Non-extractable means even page JavaScript cannot export its raw
- * bytes — it can only encrypt/decrypt through the crypto boundary.
+ * bytes; it can only encrypt/decrypt through the crypto boundary.
  */
 async function getOrCreateWrapperKey(): Promise<CryptoKey> {
   if (typeof crypto === "undefined" || !crypto.subtle) {
@@ -311,7 +311,7 @@ async function getOrCreateWrapperKey(): Promise<CryptoKey> {
       if (existing) return existing;
       const key = await crypto.subtle.generateKey(
         { name: "AES-GCM", length: 256 },
-        false, // NOT extractable — the key can never be read out of the crypto layer.
+        false, // NOT extractable: the key can never be read out of the crypto layer.
         ["encrypt", "decrypt"],
       );
       await idbPut(db, WRAPPER_KEY_ID, key);
@@ -695,7 +695,7 @@ export async function getOrCreateDeviceIdentity(
 
 // F-10/F-11 (client-side replacement for the deleted /api/data/export route):
 // exports the local vault as an encrypted-at-rest JSON blob. Rows are read
-// directly from IndexedDB in the browser — never through a server route, which
+// directly from IndexedDB in the browser, never through a server route, which
 // could not access per-device IndexedDB anyway. The output contains only the
 // already-encrypted vault rows (including vault, dekVault, and encryptedRows);
 // no plaintext is produced.
