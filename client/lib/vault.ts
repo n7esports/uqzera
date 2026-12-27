@@ -1,6 +1,14 @@
 import Dexie, { type Table } from "dexie";
 import {
+  compareBytesLexicographic,
+  decodeDeterministicCbor,
+  encodeDeterministicCbor,
+  toNativeBytes,
+} from "./cbor";
+import {
+  decodeRecoveryCodeCrockford,
   decryptVaultPayload,
+  encodeRecoveryCodeCrockford,
   encryptVaultPayload,
   initCrypto,
   zeroMemory,
@@ -788,3 +796,524 @@ export async function wipeVaultDatabase(): Promise<void> {
     throw new AggregateError(errors, "The device vault could not be completely erased.");
   }
 }
+
+// ============================================================================
+// UQZERA VAULT PROTOCOL v1.11.3 Phase 1:
+// 1. activeRecordId & supersededRecordIds Authorization (reject superseded records even if they decrypt)
+// 2. Durable `uqzera.vault.provisional_rk` Staging & Full Read-Back Verification
+// 3. C-15 `RECOVERY_CRITICAL_KIT_MISSING` -> `RECOVERY_UNRECOVERABLE_KEY_LOSS` State Machine
+// ============================================================================
+
+export const PROVISIONAL_RK_STORAGE_KEY = "uqzera.vault.provisional_rk";
+
+export type VaultRecoveryLifecycleState =
+  | "HEALTHY"
+  | "RECOVERY_CRITICAL_KIT_MISSING"
+  | "RECOVERY_UNRECOVERABLE_KEY_LOSS";
+
+export interface AuthorizedManifestState {
+  vaultId: Uint8Array; // 16B
+  vmkEpoch: bigint;
+  activeRecordId: string;
+  supersededRecordIds: string[];
+  hasCommittedRecoverySlot: boolean;
+  hasValidUnlockOrRootFactor: boolean;
+}
+
+export class SupersededRecordError extends Error {
+  readonly code = "SUPERSEDED_RECORD_REJECTED";
+  constructor(recordId: string) {
+    super(`Vault record '${recordId}' is superseded or unauthorized by manifest activeRecordId.`);
+    this.name = "SupersededRecordError";
+  }
+}
+
+export class RecoveryStateBlockedError extends Error {
+  readonly code: "RECOVERY_CRITICAL_KIT_MISSING" | "RECOVERY_UNRECOVERABLE_KEY_LOSS";
+  constructor(
+    code: "RECOVERY_CRITICAL_KIT_MISSING" | "RECOVERY_UNRECOVERABLE_KEY_LOSS",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RecoveryStateBlockedError";
+    this.code = code;
+  }
+}
+
+export function assertRecordAuthorizedByManifest(
+  manifest: Pick<AuthorizedManifestState, "activeRecordId" | "supersededRecordIds">,
+  recordId: string,
+): void {
+  if (!recordId || manifest.supersededRecordIds.includes(recordId)) {
+    throw new SupersededRecordError(recordId);
+  }
+  if (recordId !== manifest.activeRecordId) {
+    throw new SupersededRecordError(recordId);
+  }
+}
+
+/**
+ * Decrypts an AES-256-GCM authorized vault record AND enforces manifest
+ * `activeRecordId` / `supersededRecordIds` checks (zeroing any decrypted plaintext
+ * and throwing `SupersededRecordError` even when AEAD decryption succeeds!).
+ */
+export async function decryptAuthorizedVaultRecord(params: {
+  manifest: Pick<AuthorizedManifestState, "vaultId" | "vmkEpoch" | "activeRecordId" | "supersededRecordIds">;
+  recordId: string;
+  vmk: Uint8Array;
+  nonce: Uint8Array;
+  ciphertext: Uint8Array;
+}): Promise<Uint8Array> {
+  if (params.vmk.byteLength !== 32) {
+    throw new Error("VMK must be 32 bytes.");
+  }
+  const aad = encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, "uqzera:v1.11.3:vault-record"],
+      [1, toNativeBytes(params.manifest.vaultId)],
+      [2, params.manifest.vmkEpoch],
+      [3, params.recordId],
+    ]),
+  );
+  const keyCopy = new Uint8Array(32);
+  keyCopy.set(params.vmk);
+  let plaintext: Uint8Array | undefined;
+  try {
+    const aesKey = await crypto.subtle.importKey(
+      "raw",
+      keyCopy.buffer,
+      { name: "AES-GCM" },
+      false,
+      ["decrypt"],
+    );
+    const ivCopy = new Uint8Array(params.nonce.byteLength);
+    ivCopy.set(params.nonce);
+    const aadCopy = new Uint8Array(aad.byteLength);
+    aadCopy.set(aad);
+    const ctCopy = new Uint8Array(params.ciphertext.byteLength);
+    ctCopy.set(params.ciphertext);
+
+    const out = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: ivCopy.buffer, additionalData: aadCopy.buffer },
+      aesKey,
+      ctCopy.buffer,
+    );
+    plaintext = new Uint8Array(out);
+
+    // Enforce authorization AFTER decrypt as well so even if a caller bypassed pre-checks
+    // with a valid old ciphertext under the same VMK, superseded records are rejected & zeroed!
+    assertRecordAuthorizedByManifest(params.manifest, params.recordId);
+    return plaintext;
+  } catch (err) {
+    zeroMemory(plaintext);
+    throw err;
+  } finally {
+    zeroMemory(keyCopy);
+  }
+}
+
+export async function encryptAuthorizedVaultRecord(params: {
+  vaultId: Uint8Array;
+  vmkEpoch: bigint;
+  recordId: string;
+  vmk: Uint8Array;
+  plaintext: Uint8Array;
+}): Promise<{ recordId: string; nonce: Uint8Array; ciphertext: Uint8Array }> {
+  if (params.vmk.byteLength !== 32) {
+    throw new Error("VMK must be 32 bytes.");
+  }
+  const aad = encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, "uqzera:v1.11.3:vault-record"],
+      [1, toNativeBytes(params.vaultId)],
+      [2, params.vmkEpoch],
+      [3, params.recordId],
+    ]),
+  );
+  const keyCopy = new Uint8Array(32);
+  keyCopy.set(params.vmk);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  try {
+    const aesKey = await crypto.subtle.importKey(
+      "raw",
+      keyCopy.buffer,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt"],
+    );
+    const aadCopy = new Uint8Array(aad.byteLength);
+    aadCopy.set(aad);
+    const ptCopy = new Uint8Array(params.plaintext.byteLength);
+    ptCopy.set(params.plaintext);
+    const ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce.buffer, additionalData: aadCopy.buffer },
+      aesKey,
+      ptCopy.buffer,
+    );
+    zeroMemory(ptCopy);
+    return {
+      recordId: params.recordId,
+      nonce,
+      ciphertext: new Uint8Array(ct),
+    };
+  } finally {
+    zeroMemory(keyCopy);
+  }
+}
+
+/**
+ * Evaluates C-15 Vault Recovery Lifecycle State:
+ * - If NO valid unlock/root factor can open the committed manifest AND no finalized/usable
+ *   recovery kit is available -> `RECOVERY_UNRECOVERABLE_KEY_LOSS` (preserve encrypted
+ *   OPFS/IDB data read-only; forbid silent wipe or empty-vault initialization).
+ * - If vault is unlocked/accessible, OR degraded without a finalized `recoverySlot`
+ *   (or has an unfinalized `uqzera.vault.provisional_rk`) -> `RECOVERY_CRITICAL_KIT_MISSING`
+ *   (block root rotation and destructive actions until `RECOVERY_KIT_FINALIZE` succeeds).
+ * - Otherwise -> `HEALTHY`.
+ */
+export function evaluateVaultRecoveryState(params: {
+  hasPersistedVaultData: boolean;
+  hasValidUnlockOrRootFactor: boolean;
+  hasFinalizedRecoverySlot: boolean;
+  hasUnfinalizedProvisionalKit?: boolean;
+}): VaultRecoveryLifecycleState {
+  if (params.hasPersistedVaultData && !params.hasValidUnlockOrRootFactor && !params.hasFinalizedRecoverySlot) {
+    return "RECOVERY_UNRECOVERABLE_KEY_LOSS";
+  }
+  if (!params.hasFinalizedRecoverySlot || params.hasUnfinalizedProvisionalKit) {
+    return "RECOVERY_CRITICAL_KIT_MISSING";
+  }
+  return "HEALTHY";
+}
+
+export function assertVaultOperationPermitted(
+  state: VaultRecoveryLifecycleState,
+  operation: "root_rotation" | "destructive_action" | "silent_wipe" | "read_encrypted_export",
+): void {
+  if (state === "RECOVERY_UNRECOVERABLE_KEY_LOSS") {
+    if (operation === "read_encrypted_export") return;
+    throw new RecoveryStateBlockedError(
+      "RECOVERY_UNRECOVERABLE_KEY_LOSS",
+      "Committed vault keys are unrecoverable without an authorized factor; encrypted local data is preserved read-only and silent wipes are prohibited.",
+    );
+  }
+  if (state === "RECOVERY_CRITICAL_KIT_MISSING") {
+    if (operation === "root_rotation" || operation === "destructive_action") {
+      throw new RecoveryStateBlockedError(
+        "RECOVERY_CRITICAL_KIT_MISSING",
+        "Complete Recovery Kit export and read-back verification before performing root rotation or destructive actions.",
+      );
+    }
+  }
+}
+
+export interface ProvisionalRecoveryKitStaging {
+  kitId: string;
+  vaultIdHex: string;
+  vmkEpoch: string;
+  slotSaltB64: string;
+  slotNonceB64: string;
+  slotCiphertextB64: string;
+  expectedPlaintextDigestHex: string;
+  createdAtMs: number;
+}
+
+export interface PreparedRecoveryKit {
+  kitId: string;
+  crockfordCode: string;
+  uqzeraKeyFileBytes: Uint8Array;
+  staging: ProvisionalRecoveryKitStaging;
+}
+
+function bytesToHexLocal(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytesLocal(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.byteLength; i += 1) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function sha256Local(bytes: Uint8Array): Promise<Uint8Array> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return new Uint8Array(digest);
+}
+
+async function deriveRkKek16(rk16: Uint8Array, salt: Uint8Array): Promise<CryptoKey> {
+  const rkCopy = new Uint8Array(rk16.byteLength);
+  rkCopy.set(rk16);
+  const saltCopy = new Uint8Array(salt.byteLength);
+  saltCopy.set(salt);
+  const info = new TextEncoder().encode("uqzera:v1.11.3:rk-v1");
+  try {
+    const base = await crypto.subtle.importKey("raw", rkCopy.buffer, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: saltCopy.buffer, info: info.buffer },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  } finally {
+    zeroMemory(rkCopy);
+  }
+}
+
+export function readProvisionalRecoveryKitStaging(): ProvisionalRecoveryKitStaging | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(PROVISIONAL_RK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ProvisionalRecoveryKitStaging;
+    if (!parsed || typeof parsed.kitId !== "string" || typeof parsed.slotCiphertextB64 !== "string") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * C-09 / C-15 `RECOVERY_KIT_PREPARE`:
+ * Generates a fresh 128-bit (16-byte) Recovery Key (`RK`), wraps `(ikRoot, vmk, anchor)`
+ * into an authenticated `rk-v1` slot, encodes both the 28-char Crockford Base32 + CRC-10/ATM
+ * recovery code AND a canonical deterministic-CBOR `.uqzera-key` file, and durably stages
+ * the encrypted slot (NEVER the raw RK!) under `uqzera.vault.provisional_rk`.
+ */
+export async function prepareRecoveryKit(params: {
+  vaultId: Uint8Array; // 16B
+  vmkEpoch: bigint;
+  ikRoot: Uint8Array;
+  vmk: Uint8Array;
+  anchor: Uint8Array; // 32B
+  recoveryKey16B?: Uint8Array;
+}): Promise<PreparedRecoveryKit> {
+  if (params.vaultId.byteLength !== 16 || params.vmk.byteLength !== 32 || params.anchor.byteLength !== 32) {
+    throw new Error("Invalid vaultId, VMK, or anchor length for prepareRecoveryKit.");
+  }
+  const rk16 = params.recoveryKey16B
+    ? toNativeBytes(params.recoveryKey16B)
+    : crypto.getRandomValues(new Uint8Array(16));
+  if (rk16.byteLength !== 16) {
+    throw new Error("Recovery key must be 16 bytes (128 bits).");
+  }
+
+  const kitId = bytesToHexLocal(crypto.getRandomValues(new Uint8Array(8)));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const aad = encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, "uqzera:v1.11.3:slot-aad"],
+      [1, toNativeBytes(params.vaultId)],
+      [2, params.vmkEpoch],
+      [3, kitId],
+      [4, "rk-v1"],
+      [5, "primary"],
+    ]),
+  );
+  const innerPlaintext = encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, toNativeBytes(params.ikRoot)],
+      [1, toNativeBytes(params.vmk)],
+      [2, toNativeBytes(params.anchor)],
+    ]),
+  );
+
+  try {
+    const expectedDigest = await sha256Local(innerPlaintext);
+    const aesKey = await deriveRkKek16(rk16, salt);
+    const aadCopy = new Uint8Array(aad.byteLength);
+    aadCopy.set(aad);
+    const ptCopy = new Uint8Array(innerPlaintext.byteLength);
+    ptCopy.set(innerPlaintext);
+    const ctBuf = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce.buffer, additionalData: aadCopy.buffer },
+      aesKey,
+      ptCopy.buffer,
+    );
+    zeroMemory(ptCopy);
+    const ciphertext = new Uint8Array(ctBuf);
+
+    const crockfordCode = encodeRecoveryCodeCrockford(rk16);
+
+    // Canonical deterministic-CBOR `.uqzera-key` file containing version, kitId,
+    // vaultId, vmkEpoch, rk16, salt, nonce, and AEAD ciphertext for full file read-back verification!
+    const uqzeraKeyFileBytes = encodeDeterministicCbor(
+      new Map<number, unknown>([
+        [0, "uqzera-key-v1.11.3"],
+        [1, kitId],
+        [2, toNativeBytes(params.vaultId)],
+        [3, params.vmkEpoch],
+        [4, toNativeBytes(rk16)],
+        [5, toNativeBytes(salt)],
+        [6, toNativeBytes(nonce)],
+        [7, toNativeBytes(ciphertext)],
+      ]),
+    );
+
+    const staging: ProvisionalRecoveryKitStaging = {
+      kitId,
+      vaultIdHex: bytesToHexLocal(params.vaultId),
+      vmkEpoch: params.vmkEpoch.toString(),
+      slotSaltB64: bytesToBase64(salt),
+      slotNonceB64: bytesToBase64(nonce),
+      slotCiphertextB64: bytesToBase64(ciphertext),
+      expectedPlaintextDigestHex: bytesToHexLocal(expectedDigest),
+      createdAtMs: Date.now(),
+    };
+
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(PROVISIONAL_RK_STORAGE_KEY, JSON.stringify(staging));
+    }
+
+    return {
+      kitId,
+      crockfordCode,
+      uqzeraKeyFileBytes,
+      staging,
+    };
+  } finally {
+    zeroMemory(rk16);
+    zeroMemory(innerPlaintext);
+  }
+}
+
+/**
+ * C-09 / C-15 `RECOVERY_KIT_FINALIZE`:
+ * Performs full export read-back verification from EITHER:
+ * 1. An exported `.uqzera-key` file (`uqzeraKeyFileBytes`: strict canonical CBOR decode +
+ *    AEAD tag verification + test-unwrap against staged `uqzera.vault.provisional_rk`), OR
+ * 2. A scanned/entered 28-char Crockford Base32 + CRC-10/ATM `crockfordCode` (CRC check +
+ *    AEAD test-unwrap of staged `uqzera.vault.provisional_rk`).
+ * Promotes the kit to finalized only when bit-exact `(IK_root + VMK + anchor)` digest matches,
+ * then clears `uqzera.vault.provisional_rk`.
+ */
+export async function finalizeRecoveryKit(params: {
+  uqzeraKeyFileBytes?: Uint8Array;
+  crockfordCode?: string;
+  explicitStaging?: ProvisionalRecoveryKitStaging | null;
+}): Promise<{
+  finalizedKitId: string;
+  vaultId: Uint8Array;
+  vmkEpoch: bigint;
+  verifiedMethod: "file" | "crockford";
+}> {
+  const staging = params.explicitStaging ?? readProvisionalRecoveryKitStaging();
+  if (!staging) {
+    throw new Error("No provisional recovery kit staged in uqzera.vault.provisional_rk.");
+  }
+
+  const vaultId = hexToBytesLocal(staging.vaultIdHex);
+  const vmkEpoch = BigInt(staging.vmkEpoch);
+  const stagedSalt = base64ToBytes(staging.slotSaltB64);
+  const stagedNonce = base64ToBytes(staging.slotNonceB64);
+  const stagedCiphertext = base64ToBytes(staging.slotCiphertextB64);
+
+  let rk16: Uint8Array | undefined;
+  let verifiedMethod: "file" | "crockford";
+
+  try {
+    if (params.uqzeraKeyFileBytes) {
+      verifiedMethod = "file";
+      // Strict RFC 8949 canonical CBOR parse (rejects non-canonical or unknown fields)
+      const map = decodeDeterministicCbor<Map<unknown, unknown>>(params.uqzeraKeyFileBytes, {
+        preferBigInt: true,
+      });
+      if (!(map instanceof Map) || map.size !== 8) {
+        throw new Error("Invalid or non-canonical .uqzera-key CBOR structure.");
+      }
+      if (map.get(BigInt(0)) !== "uqzera-key-v1.11.3") {
+        throw new Error("Unsupported .uqzera-key format version.");
+      }
+      if (map.get(BigInt(1)) !== staging.kitId) {
+        throw new Error(".uqzera-key kitId does not match active provisional recovery kit.");
+      }
+      const fileVaultId = map.get(BigInt(2)) as Uint8Array;
+      const fileEpoch = map.get(BigInt(3)) as bigint;
+      const fileRk = map.get(BigInt(4)) as Uint8Array;
+      const fileSalt = map.get(BigInt(5)) as Uint8Array;
+      const fileNonce = map.get(BigInt(6)) as Uint8Array;
+      const fileCt = map.get(BigInt(7)) as Uint8Array;
+
+      if (
+        !(fileVaultId instanceof Uint8Array) ||
+        compareBytesLexicographic(fileVaultId, vaultId) !== 0 ||
+        fileEpoch !== vmkEpoch ||
+        !(fileRk instanceof Uint8Array) ||
+        fileRk.byteLength !== 16 ||
+        !(fileSalt instanceof Uint8Array) ||
+        compareBytesLexicographic(fileSalt, stagedSalt) !== 0 ||
+        !(fileNonce instanceof Uint8Array) ||
+        compareBytesLexicographic(fileNonce, stagedNonce) !== 0 ||
+        !(fileCt instanceof Uint8Array) ||
+        compareBytesLexicographic(fileCt, stagedCiphertext) !== 0
+      ) {
+        throw new Error(".uqzera-key contents do not match staged recovery slot.");
+      }
+      rk16 = toNativeBytes(fileRk);
+    } else if (typeof params.crockfordCode === "string") {
+      verifiedMethod = "crockford";
+      rk16 = decodeRecoveryCodeCrockford(params.crockfordCode);
+    } else {
+      throw new Error("Provide either .uqzera-key file bytes or Crockford recovery code for read-back verification.");
+    }
+
+    // Perform full AEAD test-unwrap of the staged `rk-v1` slot
+    const aad = encodeDeterministicCbor(
+      new Map<number, unknown>([
+        [0, "uqzera:v1.11.3:slot-aad"],
+        [1, vaultId],
+        [2, vmkEpoch],
+        [3, staging.kitId],
+        [4, "rk-v1"],
+        [5, "primary"],
+      ]),
+    );
+    const aesKey = await deriveRkKek16(rk16, stagedSalt);
+    const aadCopy = new Uint8Array(aad.byteLength);
+    aadCopy.set(aad);
+    const ivCopy = new Uint8Array(stagedNonce.byteLength);
+    ivCopy.set(stagedNonce);
+    const ctCopy = new Uint8Array(stagedCiphertext.byteLength);
+    ctCopy.set(stagedCiphertext);
+
+    const unwrappedBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: ivCopy.buffer, additionalData: aadCopy.buffer },
+      aesKey,
+      ctCopy.buffer,
+    );
+    const unwrapped = new Uint8Array(unwrappedBuf);
+    try {
+      const unwrappedMap = decodeDeterministicCbor<Map<unknown, unknown>>(unwrapped);
+      if (!(unwrappedMap instanceof Map) || unwrappedMap.size !== 3) {
+        throw new Error("Unwrapped rk-v1 slot failed CBOR validation.");
+      }
+      const actualDigestHex = bytesToHexLocal(await sha256Local(unwrapped));
+      if (actualDigestHex !== staging.expectedPlaintextDigestHex) {
+        throw new Error("Unwrapped rk-v1 slot digest mismatch.");
+      }
+    } finally {
+      zeroMemory(unwrapped);
+    }
+
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(PROVISIONAL_RK_STORAGE_KEY);
+    }
+
+    return {
+      finalizedKitId: staging.kitId,
+      vaultId,
+      vmkEpoch,
+      verifiedMethod,
+    };
+  } finally {
+    zeroMemory(rk16);
+  }
+}
+

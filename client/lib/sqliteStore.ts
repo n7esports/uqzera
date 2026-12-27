@@ -2,7 +2,12 @@
 
 // @ts-ignore
 import initSqlJs from 'sql.js';
-import { initCrypto } from './crypto';
+import { initCrypto, zeroMemory } from './crypto';
+import { encodeDeterministicCbor, toNativeBytes, compareBytesLexicographic } from './cbor';
+import {
+  assertRecordAuthorizedByManifest,
+  type AuthorizedManifestState,
+} from './vault';
 
 const SQLITE_KEY_CONTEXT = new TextEncoder().encode("uqzera/v1/sqlite-db-key");
 const SQLITE_KEY_DB = "uqzera-sqlite-key";
@@ -38,7 +43,7 @@ export { db };
 
 function clearCachedPassphraseKey(): void {
   if (cachedPassphraseKey) {
-    cachedPassphraseKey.salt.fill(0);
+    zeroMemory(cachedPassphraseKey.salt);
     cachedPassphraseKey = null;
   }
 }
@@ -142,7 +147,7 @@ export async function deriveSqlitePassphrase(dek: Uint8Array): Promise<string> {
   try {
     return Array.from(derived, (byte) => byte.toString(16).padStart(2, "0")).join("");
   } finally {
-    derived.fill(0);
+    zeroMemory(derived, sodium);
   }
 }
 
@@ -178,7 +183,7 @@ async function deriveKeyFromPassphrase(passphrase: string, salt: Uint8Array): Pr
       ['encrypt', 'decrypt']
     );
   } finally {
-    keyMaterial.fill(0);
+    zeroMemory(keyMaterial);
   }
 }
 
@@ -280,7 +285,7 @@ export async function initSqliteStore(passphrase?: string): Promise<void> {
           dirtyVersion = 0;
           persistedVersion = 0;
         } finally {
-          decrypted.fill(0);
+          zeroMemory(decrypted);
         }
       } else {
         if (myGeneration !== storeGeneration) return;
@@ -409,7 +414,7 @@ async function persistToStorage(
     }
     return false;
   } finally {
-    binaryDb.fill(0);
+    zeroMemory(binaryDb);
   }
 }
 
@@ -813,3 +818,302 @@ export async function deleteNote(id: string): Promise<void> {
   database.run("DELETE FROM notes WHERE id = ?", [id]);
   markDirtyAndSchedulePersist();
 }
+
+// ============================================================================
+// UQZERA VAULT PROTOCOL v1.11.3 Phase 1 (C-11):
+// Authenticated OPFS / SQLite Chunk Metadata (`ChunkAAD`)
+// Bound to `(vaultId, vmkEpoch, dbGenId, recordId, chunkIndex, totalChunks, writeSalt)`
+// ============================================================================
+
+export const DEFAULT_SQLITE_CHUNK_SIZE_BYTES = 64 * 1024; // 64 KiB OPFS page chunks
+
+export interface ChunkAadParams {
+  vaultId: Uint8Array; // 16B
+  vmkEpoch: bigint;
+  dbGenId: Uint8Array; // 16B generation identifier
+  recordId: string;
+  chunkIndex: number;
+  totalChunks: number;
+  writeSalt: Uint8Array; // 16B per-commit atomic write salt
+}
+
+export interface EncryptedSqliteChunk {
+  chunkIndex: number;
+  nonce: Uint8Array; // 12B AES-256-GCM IV
+  ciphertext: Uint8Array;
+}
+
+export interface EncryptedSqliteChunkBundle {
+  vaultId: Uint8Array;
+  vmkEpoch: bigint;
+  dbGenId: Uint8Array;
+  recordId: string;
+  totalChunks: number;
+  writeSalt: Uint8Array;
+  chunks: EncryptedSqliteChunk[];
+}
+
+export class SqliteChunkIntegrityError extends Error {
+  readonly code:
+    | "CHUNK_METADATA_INVALID"
+    | "CHUNK_SEQUENCE_CORRUPTED"
+    | "CHUNK_WRITE_SALT_SPLICE"
+    | "CHUNK_AEAD_AUTH_FAILED";
+  constructor(
+    code:
+      | "CHUNK_METADATA_INVALID"
+      | "CHUNK_SEQUENCE_CORRUPTED"
+      | "CHUNK_WRITE_SALT_SPLICE"
+      | "CHUNK_AEAD_AUTH_FAILED",
+    message: string,
+  ) {
+    super(message);
+    this.name = "SqliteChunkIntegrityError";
+    this.code = code;
+  }
+}
+
+/**
+ * Encodes canonical RFC 8949 deterministic CBOR `ChunkAAD` binding each chunk
+ * to `(vaultId, vmkEpoch, dbGenId, recordId, chunkIndex, totalChunks, writeSalt)`.
+ * Prevents cross-vault, cross-epoch, cross-generation, cross-record, chunk-swap,
+ * chunk-truncation, and torn-write `writeSalt` splice attacks.
+ */
+export function buildChunkAad(params: ChunkAadParams): Uint8Array {
+  if (params.vaultId.byteLength !== 16) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "ChunkAAD vaultId must be 16 bytes.");
+  }
+  if (params.vmkEpoch <= BigInt(0)) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "ChunkAAD vmkEpoch must be >= 1.");
+  }
+  if (params.dbGenId.byteLength !== 16) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "ChunkAAD dbGenId must be 16 bytes.");
+  }
+  if (!params.recordId || typeof params.recordId !== "string") {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "ChunkAAD recordId must be non-empty.");
+  }
+  if (!Number.isSafeInteger(params.chunkIndex) || params.chunkIndex < 0) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "ChunkAAD chunkIndex must be >= 0.");
+  }
+  if (
+    !Number.isSafeInteger(params.totalChunks) ||
+    params.totalChunks < 1 ||
+    params.chunkIndex >= params.totalChunks
+  ) {
+    throw new SqliteChunkIntegrityError(
+      "CHUNK_METADATA_INVALID",
+      "ChunkAAD totalChunks must be >= 1 and greater than chunkIndex.",
+    );
+  }
+  if (params.writeSalt.byteLength !== 16) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "ChunkAAD writeSalt must be 16 bytes.");
+  }
+
+  return encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, "uqzera:v1.11.3:chunk-aad"],
+      [1, toNativeBytes(params.vaultId)],
+      [2, params.vmkEpoch],
+      [3, toNativeBytes(params.dbGenId)],
+      [4, params.recordId],
+      [5, params.chunkIndex],
+      [6, params.totalChunks],
+      [7, toNativeBytes(params.writeSalt)],
+    ]),
+  );
+}
+
+async function deriveSqliteChunkAesKey(vmk: Uint8Array, writeSalt: Uint8Array): Promise<CryptoKey> {
+  if (vmk.byteLength !== 32) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "VMK must be 32 bytes.");
+  }
+  const vmkCopy = new Uint8Array(32);
+  vmkCopy.set(vmk);
+  const saltCopy = new Uint8Array(16);
+  saltCopy.set(writeSalt);
+  const info = new TextEncoder().encode("uqzera:v1.11.3:opfs-sqlite-chunk-key");
+  try {
+    const baseKey = await crypto.subtle.importKey("raw", vmkCopy.buffer, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: saltCopy.buffer, info: info.buffer },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  } finally {
+    zeroMemory(vmkCopy);
+  }
+}
+
+export async function encryptSqliteDatabaseChunks(params: {
+  vmk: Uint8Array;
+  vaultId: Uint8Array;
+  vmkEpoch: bigint;
+  dbGenId: Uint8Array;
+  recordId: string;
+  sqliteBytes: Uint8Array;
+  chunkSizeBytes?: number;
+  writeSalt?: Uint8Array;
+}): Promise<EncryptedSqliteChunkBundle> {
+  const chunkSize = params.chunkSizeBytes ?? DEFAULT_SQLITE_CHUNK_SIZE_BYTES;
+  if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "chunkSizeBytes must be positive.");
+  }
+  const writeSalt = params.writeSalt
+    ? toNativeBytes(params.writeSalt)
+    : crypto.getRandomValues(new Uint8Array(16));
+  if (writeSalt.byteLength !== 16) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "writeSalt must be 16 bytes.");
+  }
+
+  const totalChunks = Math.max(1, Math.ceil(params.sqliteBytes.byteLength / chunkSize));
+  const aesKey = await deriveSqliteChunkAesKey(params.vmk, writeSalt);
+  const chunks: EncryptedSqliteChunk[] = [];
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+    const start = chunkIndex * chunkSize;
+    const end = Math.min(params.sqliteBytes.byteLength, start + chunkSize);
+    const slice = params.sqliteBytes.subarray(start, end);
+
+    const aad = buildChunkAad({
+      vaultId: params.vaultId,
+      vmkEpoch: params.vmkEpoch,
+      dbGenId: params.dbGenId,
+      recordId: params.recordId,
+      chunkIndex,
+      totalChunks,
+      writeSalt,
+    });
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const aadCopy = new Uint8Array(aad.byteLength);
+    aadCopy.set(aad);
+    const ptCopy = new Uint8Array(slice.byteLength);
+    ptCopy.set(slice);
+    try {
+      const ct = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonce.buffer, additionalData: aadCopy.buffer },
+        aesKey,
+        ptCopy.buffer,
+      );
+      chunks.push({
+        chunkIndex,
+        nonce,
+        ciphertext: new Uint8Array(ct),
+      });
+    } finally {
+      zeroMemory(ptCopy);
+    }
+  }
+
+  return {
+    vaultId: toNativeBytes(params.vaultId),
+    vmkEpoch: params.vmkEpoch,
+    dbGenId: toNativeBytes(params.dbGenId),
+    recordId: params.recordId,
+    totalChunks,
+    writeSalt,
+    chunks,
+  };
+}
+
+export async function decryptSqliteDatabaseChunks(params: {
+  vmk: Uint8Array;
+  bundle: EncryptedSqliteChunkBundle;
+  expectedVaultId: Uint8Array;
+  expectedVmkEpoch: bigint;
+  expectedDbGenId?: Uint8Array;
+  manifest?: Pick<AuthorizedManifestState, "activeRecordId" | "supersededRecordIds">;
+}): Promise<Uint8Array> {
+  const { bundle } = params;
+  if (params.manifest) {
+    assertRecordAuthorizedByManifest(params.manifest, bundle.recordId);
+  }
+  if (
+    bundle.vaultId.byteLength !== 16 ||
+    compareBytesLexicographic(bundle.vaultId, params.expectedVaultId) !== 0
+  ) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "SQLite chunk bundle vaultId mismatch.");
+  }
+  if (bundle.vmkEpoch !== params.expectedVmkEpoch) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "SQLite chunk bundle vmkEpoch mismatch.");
+  }
+  if (
+    params.expectedDbGenId &&
+    compareBytesLexicographic(bundle.dbGenId, params.expectedDbGenId) !== 0
+  ) {
+    throw new SqliteChunkIntegrityError("CHUNK_METADATA_INVALID", "SQLite chunk bundle dbGenId mismatch.");
+  }
+  if (
+    !Array.isArray(bundle.chunks) ||
+    bundle.totalChunks < 1 ||
+    bundle.chunks.length !== bundle.totalChunks
+  ) {
+    throw new SqliteChunkIntegrityError(
+      "CHUNK_SEQUENCE_CORRUPTED",
+      `SQLite chunk count mismatch: expected ${bundle.totalChunks}, found ${bundle.chunks?.length ?? 0}.`,
+    );
+  }
+
+  const aesKey = await deriveSqliteChunkAesKey(params.vmk, bundle.writeSalt);
+  const decryptedParts: Uint8Array[] = [];
+  let totalPlainBytes = 0;
+
+  try {
+    for (let expectedIdx = 0; expectedIdx < bundle.totalChunks; expectedIdx += 1) {
+      const chunk = bundle.chunks[expectedIdx];
+      if (!chunk || chunk.chunkIndex !== expectedIdx) {
+        throw new SqliteChunkIntegrityError(
+          "CHUNK_SEQUENCE_CORRUPTED",
+          `Out-of-order or missing SQLite chunk at index ${expectedIdx}.`,
+        );
+      }
+      const aad = buildChunkAad({
+        vaultId: params.expectedVaultId,
+        vmkEpoch: params.expectedVmkEpoch,
+        dbGenId: params.expectedDbGenId ?? bundle.dbGenId,
+        recordId: bundle.recordId,
+        chunkIndex: expectedIdx,
+        totalChunks: bundle.totalChunks,
+        writeSalt: bundle.writeSalt,
+      });
+      const aadCopy = new Uint8Array(aad.byteLength);
+      aadCopy.set(aad);
+      const ivCopy = new Uint8Array(chunk.nonce.byteLength);
+      ivCopy.set(chunk.nonce);
+      const ctCopy = new Uint8Array(chunk.ciphertext.byteLength);
+      ctCopy.set(chunk.ciphertext);
+
+      try {
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: ivCopy.buffer, additionalData: aadCopy.buffer },
+          aesKey,
+          ctCopy.buffer,
+        );
+        const part = new Uint8Array(plainBuf);
+        decryptedParts.push(part);
+        totalPlainBytes += part.byteLength;
+      } catch {
+        throw new SqliteChunkIntegrityError(
+          "CHUNK_AEAD_AUTH_FAILED",
+          `SQLite chunk ${expectedIdx} failed ChunkAAD AEAD authentication.`,
+        );
+      }
+    }
+
+    const combined = new Uint8Array(totalPlainBytes);
+    let offset = 0;
+    for (const part of decryptedParts) {
+      combined.set(part, offset);
+      offset += part.byteLength;
+      zeroMemory(part);
+    }
+    return combined;
+  } catch (err) {
+    for (const part of decryptedParts) {
+      zeroMemory(part);
+    }
+    throw err;
+  }
+}
+
