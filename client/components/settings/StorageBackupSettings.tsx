@@ -351,6 +351,16 @@ export default function StorageBackupSettings() {
           }}
           className="space-y-4"
         >
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value="uqzera-vault"
+            readOnly
+            tabIndex={-1}
+            className="sr-only"
+            aria-hidden="true"
+          />
           <div>
             <label
               htmlFor="backup-passphrase"
@@ -631,6 +641,16 @@ function PersistentStorageAndWipeCard() {
           }}
           className="flex flex-wrap gap-2"
         >
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value="uqzera-vault"
+            readOnly
+            tabIndex={-1}
+            className="sr-only"
+            aria-hidden="true"
+          />
           <input
             type="password"
             autoComplete="new-password"

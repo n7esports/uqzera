@@ -204,6 +204,16 @@ export function AppLockGate() {
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-3">
           <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value="uqzera-vault"
+            readOnly
+            tabIndex={-1}
+            className="sr-only"
+            aria-hidden="true"
+          />
+          <input
             type="password"
             inputMode="numeric"
             autoComplete="off"

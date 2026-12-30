@@ -7,7 +7,6 @@ import {
   confirmAccountRecoveryKit,
   createCryptographicAccount,
   evaluatePassphraseStrength,
-  hasLegacyIndexedDbIdentity,
   isVaultSessionActive,
   isWebAuthnPrfSupported,
   loadLocalVaultAccount,
@@ -21,6 +20,7 @@ import {
 import type { IdentityKeys } from "../../lib/crypto";
 import type { PreparedRecoveryKit } from "../../lib/vault";
 import { useVaultStore } from "../../store/useVaultStore";
+import { useProfileStore } from "../../store/useProfileStore";
 
 type AuthScreenMode = "create" | "unlock" | "restore";
 
@@ -104,9 +104,11 @@ function UploadSvg({ className = "h-4 w-4" }: { className?: string }) {
 export function VaultAuthGate({
   standalone = false,
   initialMode,
+  children,
 }: {
   standalone?: boolean;
   initialMode?: AuthScreenMode;
+  children?: React.ReactNode;
 }) {
   const router = useRouter();
   const vaultReady = useVaultStore((s) => s.isReady);
@@ -162,7 +164,7 @@ export function VaultAuthGate({
     [restoreCode],
   );
 
-  // Evaluate local vault state on mount
+  // Evaluate local vault state on mount (strictly no silent vault auto-creation)
   useEffect(() => {
     if (initialMode) {
       setManifest(loadLocalVaultAccount());
@@ -172,51 +174,34 @@ export function VaultAuthGate({
       return;
     }
 
-    let cancelled = false;
-    (async () => {
-      const existing = loadLocalVaultAccount();
-      if (cancelled) return;
-      setManifest(existing);
+    const existing = loadLocalVaultAccount();
+    setManifest(existing);
 
-      if (existing) {
-        if (existing.recoveryKitConfirmed && isVaultSessionActive() && vaultReady) {
-          setGateVisible(standalone);
-          setMode("unlock");
-          setChecking(false);
-          return;
-        }
-        if (!existing.recoveryKitConfirmed) {
-          setMode("create");
-          setStep(1);
-          setAlias(existing.alias);
-          setGateVisible(true);
-          setChecking(false);
-          return;
-        }
+    if (existing) {
+      if (existing.recoveryKitConfirmed && isVaultSessionActive() && vaultReady) {
+        setGateVisible(standalone);
         setMode("unlock");
+        setChecking(false);
+        return;
+      }
+      if (!existing.recoveryKitConfirmed) {
+        setMode("create");
+        setStep(1);
+        setAlias(existing.alias);
         setGateVisible(true);
         setChecking(false);
         return;
       }
-
-      // If no v1.11.3 manifest exists yet, check if a legacy IndexedDB vault is present
-      const hasLegacy = await hasLegacyIndexedDbIdentity();
-      if (cancelled) return;
-      if (hasLegacy && !standalone) {
-        setGateVisible(false);
-        setChecking(false);
-        return;
-      }
-
-      setMode("create");
-      setStep(1);
+      setMode("unlock");
       setGateVisible(true);
       setChecking(false);
-    })();
+      return;
+    }
 
-    return () => {
-      cancelled = true;
-    };
+    setMode("create");
+    setStep(1);
+    setGateVisible(true);
+    setChecking(false);
   }, [standalone, initialMode, vaultReady]);
 
   // Live derived identity hash preview in Step 1
@@ -232,7 +217,13 @@ export function VaultAuthGate({
     };
   }, [alias, previewSeed]);
 
-  const finishAuthFlow = () => {
+  const finishAuthFlow = (resolvedAlias?: string) => {
+    const finalAlias = resolvedAlias?.trim() || loadLocalVaultAccount()?.alias || "Anonymous";
+    try {
+      useProfileStore.getState().completeSetup(finalAlias);
+    } catch {
+      // Best-effort profile mirror sync
+    }
     setGateVisible(false);
     setError(null);
     if (standalone) {
@@ -444,8 +435,12 @@ export function VaultAuthGate({
     }
   };
 
-  if (checking || !gateVisible) {
-    return null;
+  if (checking) {
+    return <div className="min-h-[100dvh] w-full bg-[#080C14]" />;
+  }
+
+  if (!gateVisible) {
+    return <>{children ?? null}</>;
   }
 
   const hasExistingAccount = Boolean(manifest && manifest.recoveryKitConfirmed);
@@ -603,6 +598,16 @@ export function VaultAuthGate({
 
             {step === 2 && (
               <form onSubmit={handleCreateStep2Submit} className="space-y-4">
+                <input
+                  type="text"
+                  name="username"
+                  autoComplete="username"
+                  value="uqzera-vault"
+                  readOnly
+                  tabIndex={-1}
+                  className="sr-only"
+                  aria-hidden="true"
+                />
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -951,6 +956,16 @@ export function VaultAuthGate({
               onSubmit={handleRestoreFromCode}
               className="space-y-3 border-t border-white/10 pt-4"
             >
+              <input
+                type="text"
+                name="username"
+                autoComplete="username"
+                value="uqzera-vault"
+                readOnly
+                tabIndex={-1}
+                className="sr-only"
+                aria-hidden="true"
+              />
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label

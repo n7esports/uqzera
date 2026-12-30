@@ -8,6 +8,7 @@ import MobileBottomBar from "../../components/shell/MobileBottomBar";
 import { navigateWithLoader } from "../../components/shell/NavigationTransitionProvider";
 import { ChatView } from "../../components/ChatView";
 import { startChatServices, useChatStore } from "../../store/useChatStore";
+import { useVaultStore } from "../../store/useVaultStore";
 import EmptyState from "../../components/EmptyState";
 import type { AddPersonMode } from "../../components/contacts/AddPersonWorkspace";
 import type { SettingsSection } from "../../components/SettingsView";
@@ -210,6 +211,7 @@ export default function ChatsPageClient() {
   );
 
   useEffect(() => {
+    if (!useVaultStore.getState().isReady) return;
     void startChatServices();
   }, []);
 

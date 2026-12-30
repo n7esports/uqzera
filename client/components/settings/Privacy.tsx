@@ -471,6 +471,16 @@ function AppLockCard() {
         }}
         className="space-y-4"
       >
+        <input
+          type="text"
+          name="username"
+          autoComplete="username"
+          value="uqzera-vault"
+          readOnly
+          tabIndex={-1}
+          className="sr-only"
+          aria-hidden="true"
+        />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <input
             type="password"
