@@ -1,7 +1,33 @@
 import {
+  compareBytesLexicographic,
+  concatBytes,
+  encodeDeterministicCbor,
+  lengthPrefixU16,
+  toNativeBytes,
+} from "./cbor";
+import {
   initCrypto,
+  signMessage,
+  verifySignature,
+  zeroMemory,
   type IdentityKeys,
 } from "./crypto";
+import {
+  decryptAeadV2,
+  encryptAeadV2,
+  padPayloadToBucket,
+  SeenEnvelopeTracker,
+  signWithDomain,
+  unpadPayloadFromBucket,
+  verifyWithDomain,
+  type AeadMetadata,
+} from "./securityHardening";
+
+const seenEnvelopes = new SeenEnvelopeTracker();
+
+export function resetSeenEnvelopes(): void {
+  seenEnvelopes.clear();
+}
 
 export type PayloadType = "text" | "image" | "file" | "system";
 
@@ -147,6 +173,47 @@ export interface RatchetSession {
   // Message keys skipped over during a receive gap, keyed by counter. Bounded
   // to MAX_SKIPPED_KEYS and persisted so they survive a reload.
   skippedKeys?: Map<number, Uint8Array>;
+  // Optional X25519 Double Ratchet state (present on v2 double-ratchet sessions).
+  rootKey?: Uint8Array;
+  dhSendPrivateKey?: Uint8Array;
+  dhSendPublicKey?: Uint8Array;
+  dhRecvPublicKey?: Uint8Array | null;
+  prevSendChainLength?: number;
+  // Skipped message keys keyed by "<base64(dhPubKey)>:<counter>", bounded to
+  // MAX_DOUBLE_RATCHET_SKIPPED_KEYS with FIFO eviction.
+  drSkippedKeys?: Map<string, Uint8Array>;
+}
+
+export const MAX_DOUBLE_RATCHET_SKIPPED_KEYS = 1_000;
+
+export interface DoubleRatchetSession extends RatchetSession {
+  rootKey: Uint8Array;
+  dhSendPrivateKey: Uint8Array;
+  dhSendPublicKey: Uint8Array;
+  dhRecvPublicKey: Uint8Array | null;
+  prevSendChainLength: number;
+  drSkippedKeys: Map<string, Uint8Array>;
+  sessionId?: string;
+  sessionGeneration?: bigint;
+  lastResetCounter?: number;
+}
+
+export interface DoubleRatchetHeader {
+  dhPubKey: string;
+  prevChainLength: number;
+  counter: number;
+}
+
+export interface DoubleRatchetEnvelope {
+  protocolVersion: "v2";
+  id: string;
+  senderPubKey: string;
+  recipientPubKey: string;
+  timestamp: number;
+  header: DoubleRatchetHeader;
+  nonce: string;
+  ciphertext: string;
+  signature: string;
 }
 
 export const EPHEMERAL_TIMERS = [
@@ -234,6 +301,15 @@ function joinBytes(...parts: Uint8Array[]): Uint8Array {
   return result;
 }
 
+function toSodiumBytes(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  input: Uint8Array,
+): Uint8Array {
+  const out = sodium.randombytes_buf(input.byteLength);
+  out.set(input);
+  return out;
+}
+
 function isValidPayload(payload: InnerPayload): boolean {
   return (
     ["text", "image", "file", "system"].includes(payload.type) &&
@@ -303,11 +379,12 @@ export async function buildEnvelope(
     sessionKey?.slice() ??
     sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
   if (contentKey.length !== sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES) {
-    contentKey.fill(0);
+    zeroMemory(contentKey, sodium);
     throw new Error("Session key has an invalid length.");
   }
 
   let plaintext: Uint8Array | undefined;
+  let paddedPlaintext: Uint8Array | undefined;
   try {
     const sealedKey = sodium.crypto_box_seal(contentKey, recipientPublicKey);
     const ephemeralPubKey = sealedKey.slice(
@@ -319,15 +396,19 @@ export async function buildEnvelope(
     const nonce = sodium.randombytes_buf(
       sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES,
     );
-    const aad = buildEnvelopeAad(
-      recipientPubKeyEncoded,
-      ephemeralPubKeyEncoded,
-      timestamp,
-      counter,
+    const aad = toSodiumBytes(
+      sodium,
+      buildEnvelopeAad(
+        recipientPubKeyEncoded,
+        ephemeralPubKeyEncoded,
+        timestamp,
+        counter,
+      ),
     );
     plaintext = textEncoder.encode(JSON.stringify(payload));
+    paddedPlaintext = toSodiumBytes(sodium, padPayloadToBucket(plaintext));
     const contentCiphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-      plaintext,
+      paddedPlaintext,
       aad,
       null,
       nonce,
@@ -346,8 +427,9 @@ export async function buildEnvelope(
       counter,
     };
   } finally {
-    contentKey.fill(0);
-    plaintext?.fill(0);
+    zeroMemory(contentKey, sodium);
+    zeroMemory(plaintext, sodium);
+    zeroMemory(paddedPlaintext, sodium);
   }
 }
 
@@ -365,10 +447,10 @@ export async function openEnvelope(
   ) {
     throw new Error("Encrypted envelope has invalid cryptographic fields.");
   }
-  const recipientPublicKey = decodeBytes(envelope.recipientPubKey);
-  const ephemeralPubKey = decodeBytes(envelope.ephemeralPubKey);
-  const nonce = decodeBytes(envelope.nonce);
-  const ciphertext = decodeBytes(envelope.ciphertext);
+  const recipientPublicKey = toSodiumBytes(sodium, decodeBytes(envelope.recipientPubKey));
+  const ephemeralPubKey = toSodiumBytes(sodium, decodeBytes(envelope.ephemeralPubKey));
+  const nonce = toSodiumBytes(sodium, decodeBytes(envelope.nonce));
+  const ciphertext = toSodiumBytes(sodium, decodeBytes(envelope.ciphertext));
 
   const sealedKeyBodyLength =
     sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES +
@@ -394,9 +476,9 @@ export async function openEnvelope(
     throw new Error("Envelope is addressed to a different recipient.");
   }
 
-  const sealedKey = joinBytes(
-    ephemeralPubKey,
-    ciphertext.slice(0, sealedKeyBodyLength),
+  const sealedKey = toSodiumBytes(
+    sodium,
+    joinBytes(ephemeralPubKey, ciphertext.slice(0, sealedKeyBodyLength)),
   );
   const contentKey = sodium.crypto_box_seal_open(
     sealedKey,
@@ -404,7 +486,7 @@ export async function openEnvelope(
     recipientIdentity.encryptionPrivateKey,
   );
   if (contentKey.length !== sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES) {
-    contentKey.fill(0);
+    zeroMemory(contentKey, sodium);
     throw new Error("Envelope contains an invalid session key.");
   }
   if (
@@ -412,26 +494,35 @@ export async function openEnvelope(
     (expectedSessionKey.length !== contentKey.length ||
       !sodium.memcmp(contentKey, expectedSessionKey))
   ) {
-    contentKey.fill(0);
+    zeroMemory(contentKey, sodium);
     throw new Error("Envelope session key does not match the contact ratchet.");
   }
 
-  const aad = buildEnvelopeAad(
-    envelope.recipientPubKey,
-    envelope.ephemeralPubKey,
-    envelope.timestamp,
-    envelope.counter,
+  const aad = toSodiumBytes(
+    sodium,
+    buildEnvelopeAad(
+      envelope.recipientPubKey,
+      envelope.ephemeralPubKey,
+      envelope.timestamp,
+      envelope.counter,
+    ),
   );
   let plaintext: Uint8Array | undefined;
+  let unpadded: Uint8Array | undefined;
   try {
     plaintext = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
-      ciphertext.slice(sealedKeyBodyLength),
+      toSodiumBytes(sodium, ciphertext.slice(sealedKeyBodyLength)),
       aad,
       nonce,
       contentKey,
     );
-    const parsed: unknown = JSON.parse(decodeUtf8(plaintext));
+    // Detect bucket-padded payloads (4-byte big-endian length prefix) vs legacy unpadded JSON ('{')
+    const jsonBytes =
+      plaintext.byteLength >= 4 && plaintext[0] !== 0x7b
+        ? (unpadded = unpadPayloadFromBucket(plaintext))
+        : plaintext;
+    const parsed: unknown = JSON.parse(decodeUtf8(jsonBytes));
     if (
       typeof parsed !== "object" ||
       parsed === null ||
@@ -473,8 +564,9 @@ export async function openEnvelope(
     }
     return payload;
   } finally {
-    contentKey.fill(0);
-    plaintext?.fill(0);
+    zeroMemory(contentKey, sodium);
+    zeroMemory(plaintext, sodium);
+    zeroMemory(unpadded, sodium);
   }
 }
 
@@ -516,8 +608,8 @@ export async function createRatchetSession(
     textEncoder.encode("cloak-chain-v1|responder-to-initiator"),
     root,
   );
-  shared.fill(0);
-  root.fill(0);
+  zeroMemory(shared, sodium);
+  zeroMemory(root, sodium);
 
   return {
     remotePubKey: encodeBytes(remotePublicKey),
@@ -555,7 +647,7 @@ export async function rotateSessionKey(
     joinBytes(textEncoder.encode("cloak-chain-step-v1"), encodedCounter),
     chainKey,
   );
-  chainKey.fill(0);
+  zeroMemory(chainKey, sodium);
 
   return {
     messageKey,
@@ -595,7 +687,7 @@ export async function deriveAndSkipReceiveKey(
   targetCounter: number,
   existingSkipped: Map<number, Uint8Array> = session.skippedKeys ?? new Map(),
 ): Promise<DeriveAndSkipResult> {
-  await initCrypto();
+  const sodium = await initCrypto();
   if (
     !Number.isSafeInteger(targetCounter) ||
     targetCounter < 0 ||
@@ -633,14 +725,14 @@ export async function deriveAndSkipReceiveKey(
     targetCounter < session.receiveCounter ||
     targetCounter > session.receiveCounter + MAX_SKIPPED_KEYS
   ) {
-    for (const key of mergedSkipped.values()) key.fill(0);
+    for (const key of mergedSkipped.values()) zeroMemory(key, sodium);
     throw new Error("Envelope counter is out of the tolerated skip range.");
   }
 
   while (current.receiveCounter < targetCounter) {
     const rotated = await rotateSessionKey(current, "receive");
     skippedKeys.push([current.receiveCounter, Array.from(rotated.messageKey)]);
-    rotated.messageKey.fill(0);
+    zeroMemory(rotated.messageKey, sodium);
     current = rotated.session;
   }
   const rotated = await rotateSessionKey(current, "receive");
@@ -653,7 +745,7 @@ export async function deriveAndSkipReceiveKey(
   while (mergedSkipped.size > MAX_SKIPPED_KEYS) {
     const oldest = mergedSkipped.keys().next().value;
     if (oldest === undefined) break;
-    mergedSkipped.get(oldest)?.fill(0);
+    zeroMemory(mergedSkipped.get(oldest), sodium);
     mergedSkipped.delete(oldest);
   }
   return {
@@ -688,7 +780,10 @@ export async function signEnvelope(
     }
     canonicalPayload.recipientSigningPubKey = recipientSigningPubKey;
   }
-  const canonical = textEncoder.encode(JSON.stringify(canonicalPayload));
+  const canonical = toSodiumBytes(
+    sodium,
+    textEncoder.encode(JSON.stringify(canonicalPayload)),
+  );
   const signature = sodium.crypto_sign_detached(
     canonical,
     identity.signingPrivateKey,
@@ -709,6 +804,7 @@ export async function signEnvelope(
 
 export async function verifySignedEnvelope(
   packet: SignedEnvelope,
+  options?: { checkReplay?: boolean },
 ): Promise<boolean> {
   const sodium = await initCrypto();
   try {
@@ -724,9 +820,9 @@ export async function verifySignedEnvelope(
     ) {
       return false;
     }
-    const senderPublicKey = decodeBytes(packet.senderPubKey);
+    const senderPublicKey = toSodiumBytes(sodium, decodeBytes(packet.senderPubKey));
     const senderEncryptionPublicKey = decodeBytes(packet.senderEncryptionPubKey);
-    const signature = decodeBytes(packet.signature);
+    const signature = toSodiumBytes(sodium, decodeBytes(packet.signature));
     if (
       senderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES ||
       senderEncryptionPublicKey.length !== sodium.crypto_box_PUBLICKEYBYTES ||
@@ -755,11 +851,16 @@ export async function verifySignedEnvelope(
       }
       canonicalPayload.recipientSigningPubKey = packet.recipientSigningPubKey;
     }
-    return sodium.crypto_sign_verify_detached(
+    const valid = sodium.crypto_sign_verify_detached(
       signature,
-      textEncoder.encode(JSON.stringify(canonicalPayload)),
+      toSodiumBytes(sodium, textEncoder.encode(JSON.stringify(canonicalPayload))),
       senderPublicKey,
     );
+    if (!valid) return false;
+    if (options?.checkReplay && seenEnvelopes.checkAndRecord(packet.senderPubKey, packet.id)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -837,7 +938,7 @@ export async function buildTypingSignal(
       signature: encodeBytes(signature),
     };
   } finally {
-    plaintext.fill(0);
+    zeroMemory(plaintext, sodium);
   }
 }
 
@@ -917,7 +1018,7 @@ export async function openTypingSignal(
       timestamp: signal.timestamp,
     };
   } finally {
-    plaintext.fill(0);
+    zeroMemory(plaintext, sodium);
   }
 }
 
@@ -1028,3 +1129,1212 @@ export async function verifySignedReceipt(receipt: SignedReceipt): Promise<boole
     return false;
   }
 }
+
+export interface SignedEnvelopeV2 {
+  protocolVersion: "v2";
+  id: string;
+  senderPubKey: string;
+  recipientPubKey: string;
+  timestamp: number;
+  nonce: string;
+  ciphertext: string;
+  signature: string;
+}
+
+function buildEnvelopeV2SignatureBytes(
+  envelope: Omit<SignedEnvelopeV2, "signature">,
+): Uint8Array {
+  return textEncoder.encode(
+    JSON.stringify({
+      protocolVersion: envelope.protocolVersion,
+      id: envelope.id,
+      senderPubKey: envelope.senderPubKey,
+      recipientPubKey: envelope.recipientPubKey,
+      timestamp: envelope.timestamp,
+      nonce: envelope.nonce,
+      ciphertext: envelope.ciphertext,
+    }),
+  );
+}
+
+/**
+ * Encrypts and domain-signs a v2 protocol envelope using AEAD XChaCha20-Poly1305
+ * with header-bound AAD, fixed bucket padding, and `uqzera:msg:v2` Ed25519 signing.
+ */
+export async function encryptEnvelopeV2(
+  payload: InnerPayload,
+  sessionKey: Uint8Array,
+  senderIdentity: Pick<IdentityKeys, "signingPublicKey" | "signingPrivateKey">,
+  recipientPubKey: string,
+  id: string,
+  timestamp = Date.now(),
+): Promise<SignedEnvelopeV2> {
+  const sodium = await initCrypto();
+  if (!isValidPayload(payload)) {
+    throw new Error("Invalid message payload or ephemeral timer.");
+  }
+  if (!id || !recipientPubKey || !Number.isSafeInteger(timestamp) || timestamp < 0) {
+    throw new Error("Envelope v2 metadata is invalid.");
+  }
+  const senderPubKey = encodeBytes(senderIdentity.signingPublicKey);
+  const meta: AeadMetadata = {
+    senderPubKey,
+    recipientPubKey,
+    messageId: id,
+    protocolVersion: "v2",
+    timestamp,
+  };
+  const plaintext = textEncoder.encode(JSON.stringify(payload));
+  try {
+    const { nonce, ciphertext } = await encryptAeadV2(plaintext, sessionKey, meta);
+    const unsigned: Omit<SignedEnvelopeV2, "signature"> = {
+      protocolVersion: "v2",
+      id,
+      senderPubKey,
+      recipientPubKey,
+      timestamp,
+      nonce: encodeBytes(nonce),
+      ciphertext: encodeBytes(ciphertext),
+    };
+    const signature = await signWithDomain(
+      "uqzera:msg:v2",
+      buildEnvelopeV2SignatureBytes(unsigned),
+      senderIdentity.signingPrivateKey,
+    );
+    return {
+      ...unsigned,
+      signature: encodeBytes(signature),
+    };
+  } finally {
+    zeroMemory(plaintext, sodium);
+  }
+}
+
+/**
+ * Verifies domain-separated Ed25519 signature, rejects replayed (sender, id)
+ * envelopes, and decrypts AEAD v2 ciphertext with header-bound AAD.
+ */
+export async function decryptEnvelopeV2(
+  envelope: SignedEnvelopeV2,
+  sessionKey: Uint8Array,
+): Promise<InnerPayload> {
+  const sodium = await initCrypto();
+  if (
+    envelope.protocolVersion !== "v2" ||
+    !envelope.id ||
+    !envelope.senderPubKey ||
+    !envelope.recipientPubKey ||
+    !Number.isSafeInteger(envelope.timestamp) ||
+    envelope.timestamp < 0
+  ) {
+    throw new Error("Envelope v2 has invalid metadata.");
+  }
+  const senderSigningKey = decodeBytes(envelope.senderPubKey);
+  const signature = decodeBytes(envelope.signature);
+  const unsigned: Omit<SignedEnvelopeV2, "signature"> = {
+    protocolVersion: "v2",
+    id: envelope.id,
+    senderPubKey: envelope.senderPubKey,
+    recipientPubKey: envelope.recipientPubKey,
+    timestamp: envelope.timestamp,
+    nonce: envelope.nonce,
+    ciphertext: envelope.ciphertext,
+  };
+  const sigValid = await verifyWithDomain(
+    "uqzera:msg:v2",
+    buildEnvelopeV2SignatureBytes(unsigned),
+    signature,
+    senderSigningKey,
+  );
+  if (!sigValid) {
+    throw new Error("Envelope v2 signature is invalid.");
+  }
+  if (seenEnvelopes.checkAndRecord(envelope.senderPubKey, envelope.id)) {
+    throw new Error("Replayed v2 envelope detected.");
+  }
+  const meta: AeadMetadata = {
+    senderPubKey: envelope.senderPubKey,
+    recipientPubKey: envelope.recipientPubKey,
+    messageId: envelope.id,
+    protocolVersion: "v2",
+    timestamp: envelope.timestamp,
+  };
+  let plaintext: Uint8Array | undefined;
+  try {
+    plaintext = await decryptAeadV2(
+      decodeBytes(envelope.ciphertext),
+      decodeBytes(envelope.nonce),
+      sessionKey,
+      meta,
+    );
+    const parsed: unknown = JSON.parse(decodeUtf8(plaintext));
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("type" in parsed) ||
+      !("content" in parsed) ||
+      (parsed.type !== "text" &&
+        parsed.type !== "image" &&
+        parsed.type !== "file" &&
+        parsed.type !== "system") ||
+      typeof parsed.content !== "string" ||
+      parsed.content.length > 10_000_000
+    ) {
+      throw new Error("Envelope v2 contains an invalid message payload.");
+    }
+    const payload: InnerPayload = {
+      type: parsed.type,
+      content: parsed.content,
+    };
+    if ("ephemeralTimer" in parsed && typeof parsed.ephemeralTimer === "number") {
+      payload.ephemeralTimer = parsed.ephemeralTimer;
+    }
+    if ("attachment" in parsed && parsed.attachment !== undefined) {
+      if (!isValidAttachment(parsed.attachment)) {
+        throw new Error("Envelope v2 contains an invalid attachment.");
+      }
+      payload.attachment = parsed.attachment;
+    }
+    if ("replyTo" in parsed && parsed.replyTo !== undefined) {
+      if (!isValidReplyRef(parsed.replyTo)) {
+        throw new Error("Envelope v2 contains an invalid reply reference.");
+      }
+      payload.replyTo = parsed.replyTo;
+    }
+    return payload;
+  } finally {
+    zeroMemory(plaintext, sodium);
+  }
+}
+
+const DR_ROOT_INFO = textEncoder.encode("uqzera-dr-root-v2");
+const DR_CHAIN_MSG_BYTE = Uint8Array.of(0x01);
+const DR_CHAIN_NEXT_BYTE = Uint8Array.of(0x02);
+
+function hkdfRootStep(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  rootKey: Uint8Array,
+  dhOutput: Uint8Array,
+): { rootKey: Uint8Array; chainKey: Uint8Array } {
+  const salt = toSodiumBytes(sodium, rootKey);
+  const ikm = toSodiumBytes(sodium, dhOutput);
+  let prk: Uint8Array | undefined;
+  try {
+    prk = sodium.crypto_auth_hmacsha256(ikm, salt);
+    const t1Input = toSodiumBytes(
+      sodium,
+      joinBytes(DR_ROOT_INFO, Uint8Array.of(0x01)),
+    );
+    const newRootKey = sodium.crypto_auth_hmacsha256(t1Input, prk);
+    const t2Input = toSodiumBytes(
+      sodium,
+      joinBytes(newRootKey, DR_ROOT_INFO, Uint8Array.of(0x02)),
+    );
+    const newChainKey = sodium.crypto_auth_hmacsha256(t2Input, prk);
+    zeroMemory(t1Input, sodium);
+    zeroMemory(t2Input, sodium);
+    return { rootKey: newRootKey, chainKey: newChainKey };
+  } finally {
+    zeroMemory(salt, sodium);
+    zeroMemory(ikm, sodium);
+    zeroMemory(prk, sodium);
+  }
+}
+
+function kdfChainStep(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  chainKey: Uint8Array,
+): { messageKey: Uint8Array; nextChainKey: Uint8Array } {
+  const keyBytes = toSodiumBytes(sodium, chainKey);
+  try {
+    const messageKey = sodium.crypto_auth_hmacsha256(DR_CHAIN_MSG_BYTE, keyBytes);
+    const nextChainKey = sodium.crypto_auth_hmacsha256(DR_CHAIN_NEXT_BYTE, keyBytes);
+    return { messageKey, nextChainKey };
+  } finally {
+    zeroMemory(keyBytes, sodium);
+  }
+}
+
+function stashSkippedDrKey(
+  map: Map<string, Uint8Array>,
+  dhPubKeyB64: string,
+  counter: number,
+  messageKey: Uint8Array,
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+): void {
+  const key = `${dhPubKeyB64}:${counter}`;
+  const existing = map.get(key);
+  if (existing) {
+    zeroMemory(existing, sodium);
+    map.delete(key);
+  }
+  map.set(key, messageKey);
+  while (map.size > MAX_DOUBLE_RATCHET_SKIPPED_KEYS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    zeroMemory(map.get(oldest), sodium);
+    map.delete(oldest);
+  }
+}
+
+function skipDoubleRatchetKeys(
+  session: DoubleRatchetSession,
+  untilCounter: number,
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+): DoubleRatchetSession {
+  if (!Number.isSafeInteger(untilCounter) || untilCounter < 0) {
+    throw new Error("Double Ratchet counter must be a non-negative integer.");
+  }
+  if (session.receiveChainKey.byteLength === 0 || !session.dhRecvPublicKey) {
+    return session;
+  }
+  if (untilCounter < session.receiveCounter) {
+    throw new Error("Double Ratchet message counter is behind the receive chain.");
+  }
+  if (untilCounter - session.receiveCounter > MAX_DOUBLE_RATCHET_SKIPPED_KEYS) {
+    throw new Error("Double Ratchet skip limit exceeded.");
+  }
+  let receiveChainKey = session.receiveChainKey;
+  let receiveCounter = session.receiveCounter;
+  const dhPubB64 = encodeBytes(session.dhRecvPublicKey);
+  while (receiveCounter < untilCounter) {
+    const { messageKey, nextChainKey } = kdfChainStep(sodium, receiveChainKey);
+    zeroMemory(receiveChainKey, sodium);
+    stashSkippedDrKey(session.drSkippedKeys, dhPubB64, receiveCounter, messageKey, sodium);
+    receiveChainKey = nextChainKey;
+    receiveCounter += 1;
+  }
+  return {
+    ...session,
+    receiveChainKey,
+    receiveCounter,
+  };
+}
+
+function buildDoubleRatchetSignatureBytes(
+  envelope: Omit<DoubleRatchetEnvelope, "signature">,
+): Uint8Array {
+  return textEncoder.encode(
+    JSON.stringify({
+      protocolVersion: envelope.protocolVersion,
+      id: envelope.id,
+      senderPubKey: envelope.senderPubKey,
+      recipientPubKey: envelope.recipientPubKey,
+      timestamp: envelope.timestamp,
+      header: {
+        dhPubKey: envelope.header.dhPubKey,
+        prevChainLength: envelope.header.prevChainLength,
+        counter: envelope.header.counter,
+      },
+      nonce: envelope.nonce,
+      ciphertext: envelope.ciphertext,
+    }),
+  );
+}
+
+export class AllZeroDhError extends Error {
+  readonly code = "ALL_ZERO_DH_OUTPUT";
+  constructor(message = "X25519 Diffie-Hellman output is all-zero (low-order public key rejected).") {
+    super(message);
+    this.name = "AllZeroDhError";
+  }
+}
+
+export function assertNonZeroSharedSecret(secret: Uint8Array): void {
+  if (secret.byteLength !== 32) {
+    throw new Error("X25519 shared secret must be 32 bytes.");
+  }
+  let acc = 0;
+  for (let i = 0; i < 32; i += 1) {
+    acc |= secret[i];
+  }
+  if (acc === 0) {
+    throw new AllZeroDhError();
+  }
+}
+
+export function computeValidatedX25519(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  privateKey: Uint8Array,
+  publicKey: Uint8Array,
+): Uint8Array {
+  if (privateKey.byteLength !== 32 || publicKey.byteLength !== 32) {
+    throw new Error("X25519 keys must be 32 bytes.");
+  }
+  let pubOr = 0;
+  for (let i = 0; i < 32; i += 1) {
+    pubOr |= publicKey[i];
+  }
+  if (pubOr === 0) {
+    throw new AllZeroDhError();
+  }
+  const privSodium = toSodiumBytes(sodium, privateKey);
+  const pubSodium = toSodiumBytes(sodium, publicKey);
+  try {
+    let out: Uint8Array;
+    try {
+      out = sodium.crypto_scalarmult(privSodium, pubSodium);
+    } catch {
+      throw new AllZeroDhError();
+    }
+    assertNonZeroSharedSecret(out);
+    return out;
+  } finally {
+    zeroMemory(privSodium, sodium);
+    zeroMemory(pubSodium, sodium);
+  }
+}
+
+/**
+ * Initializes an X25519 Double Ratchet session from a 32-byte shared secret.
+ * The initiator provides the responder's initial X25519 ratchet public key so
+ * it can perform the first DH ratchet step and send immediately.
+ */
+export async function initDoubleRatchetSession(params: {
+  sharedSecret: Uint8Array;
+  remotePubKey: string;
+  role: "initiator" | "responder";
+  localDhKeyPair?: { publicKey: Uint8Array; privateKey: Uint8Array };
+  remoteDhPublicKey?: Uint8Array;
+}): Promise<DoubleRatchetSession> {
+  const sodium = await initCrypto();
+  if (params.sharedSecret.byteLength !== sodium.crypto_secretbox_KEYBYTES) {
+    throw new Error("Double Ratchet shared secret must be 32 bytes.");
+  }
+  const keyPair = params.localDhKeyPair
+    ? {
+        publicKey: params.localDhKeyPair.publicKey.slice(),
+        privateKey: params.localDhKeyPair.privateKey.slice(),
+      }
+    : sodium.crypto_box_keypair();
+  if (
+    keyPair.publicKey.byteLength !== sodium.crypto_box_PUBLICKEYBYTES ||
+    keyPair.privateKey.byteLength !== sodium.crypto_box_SECRETKEYBYTES
+  ) {
+    zeroMemory(keyPair.privateKey, sodium);
+    throw new Error("Double Ratchet local DH keypair has an invalid length.");
+  }
+
+  if (params.role === "responder") {
+    return {
+      remotePubKey: params.remotePubKey,
+      rootKey: params.sharedSecret.slice(),
+      dhSendPrivateKey: keyPair.privateKey,
+      dhSendPublicKey: keyPair.publicKey,
+      dhRecvPublicKey: null,
+      sendChainKey: new Uint8Array(0),
+      receiveChainKey: new Uint8Array(0),
+      sendCounter: 0,
+      receiveCounter: 0,
+      prevSendChainLength: 0,
+      drSkippedKeys: new Map(),
+    };
+  }
+
+  if (
+    !params.remoteDhPublicKey ||
+    params.remoteDhPublicKey.byteLength !== sodium.crypto_box_PUBLICKEYBYTES
+  ) {
+    zeroMemory(keyPair.privateKey, sodium);
+    throw new Error("Initiator requires a 32-byte remote DH public key.");
+  }
+
+  let dhOut: Uint8Array | undefined;
+  try {
+    dhOut = computeValidatedX25519(sodium, keyPair.privateKey, params.remoteDhPublicKey);
+    const { rootKey, chainKey: sendChainKey } = hkdfRootStep(
+      sodium,
+      params.sharedSecret,
+      dhOut,
+    );
+    return {
+      remotePubKey: params.remotePubKey,
+      rootKey,
+      dhSendPrivateKey: keyPair.privateKey,
+      dhSendPublicKey: keyPair.publicKey,
+      dhRecvPublicKey: params.remoteDhPublicKey.slice(),
+      sendChainKey,
+      receiveChainKey: new Uint8Array(0),
+      sendCounter: 0,
+      receiveCounter: 0,
+      prevSendChainLength: 0,
+      drSkippedKeys: new Map(),
+    };
+  } finally {
+    zeroMemory(dhOut, sodium);
+  }
+}
+
+/**
+ * Performs an X25519 Diffie-Hellman ratchet turn: mixes the new remote DH
+ * public key into the root key to derive a new receiving chain, rotates the
+ * local X25519 keypair, and mixes again to derive a fresh sending chain.
+ * Zeroes superseded root, chain, and private DH key material.
+ */
+export async function dhRatchetStep(
+  session: DoubleRatchetSession,
+  remoteDhPublicKey: Uint8Array,
+): Promise<DoubleRatchetSession> {
+  const sodium = await initCrypto();
+  if (remoteDhPublicKey.byteLength !== sodium.crypto_box_PUBLICKEYBYTES) {
+    throw new Error("Remote DH public key must be 32 bytes.");
+  }
+  const prevSendChainLength = session.sendCounter;
+  const newDh = sodium.crypto_box_keypair();
+  let dhRecv: Uint8Array | undefined;
+  let dhSend: Uint8Array | undefined;
+  let intermediateRoot: Uint8Array | undefined;
+  try {
+    dhRecv = computeValidatedX25519(sodium, session.dhSendPrivateKey, remoteDhPublicKey);
+    const recvDerived = hkdfRootStep(sodium, session.rootKey, dhRecv);
+    intermediateRoot = recvDerived.rootKey;
+    const receiveChainKey = recvDerived.chainKey;
+
+    dhSend = computeValidatedX25519(sodium, newDh.privateKey, remoteDhPublicKey);
+    const sendDerived = hkdfRootStep(sodium, intermediateRoot, dhSend);
+    const rootKey = sendDerived.rootKey;
+    const sendChainKey = sendDerived.chainKey;
+
+    zeroMemory(session.rootKey, sodium);
+    zeroMemory(session.dhSendPrivateKey, sodium);
+    zeroMemory(session.sendChainKey, sodium);
+    zeroMemory(session.receiveChainKey, sodium);
+
+    return {
+      ...session,
+      rootKey,
+      dhSendPrivateKey: newDh.privateKey,
+      dhSendPublicKey: newDh.publicKey,
+      dhRecvPublicKey: remoteDhPublicKey.slice(),
+      sendChainKey,
+      receiveChainKey,
+      sendCounter: 0,
+      receiveCounter: 0,
+      prevSendChainLength,
+      drSkippedKeys: session.drSkippedKeys,
+    };
+  } finally {
+    zeroMemory(dhRecv, sodium);
+    zeroMemory(dhSend, sodium);
+    zeroMemory(intermediateRoot, sodium);
+  }
+}
+
+/**
+ * Encrypts a message under the Double Ratchet sending chain using AEAD v2
+ * (XChaCha20-Poly1305 with bucket padding and metadata AAD) and signs it with
+ * the `uqzera:msg:v2` domain-separated Ed25519 signature.
+ */
+export async function encryptDoubleRatchetMessage(
+  session: DoubleRatchetSession,
+  payload: InnerPayload,
+  senderIdentity: Pick<IdentityKeys, "signingPublicKey" | "signingPrivateKey">,
+  recipientPubKey: string,
+  id: string,
+  timestamp = Date.now(),
+): Promise<{ envelope: DoubleRatchetEnvelope; session: DoubleRatchetSession }> {
+  const sodium = await initCrypto();
+  if (!isValidPayload(payload)) {
+    throw new Error("Invalid message payload or ephemeral timer.");
+  }
+  if (!id || !recipientPubKey || !Number.isSafeInteger(timestamp) || timestamp < 0) {
+    throw new Error("Double Ratchet envelope metadata is invalid.");
+  }
+  if (session.sendChainKey.byteLength !== sodium.crypto_secretbox_KEYBYTES) {
+    throw new Error("Double Ratchet sending chain is not initialized.");
+  }
+
+  const { messageKey, nextChainKey } = kdfChainStep(sodium, session.sendChainKey);
+  zeroMemory(session.sendChainKey, sodium);
+
+  const senderPubKey = encodeBytes(senderIdentity.signingPublicKey);
+  const header: DoubleRatchetHeader = {
+    dhPubKey: encodeBytes(session.dhSendPublicKey),
+    prevChainLength: session.prevSendChainLength,
+    counter: session.sendCounter,
+  };
+  const meta: AeadMetadata = {
+    senderPubKey,
+    recipientPubKey,
+    messageId: id,
+    protocolVersion: "v2",
+    timestamp,
+  };
+  const plaintext = textEncoder.encode(JSON.stringify(payload));
+  try {
+    const { nonce, ciphertext } = await encryptAeadV2(plaintext, messageKey, meta);
+    const unsigned: Omit<DoubleRatchetEnvelope, "signature"> = {
+      protocolVersion: "v2",
+      id,
+      senderPubKey,
+      recipientPubKey,
+      timestamp,
+      header,
+      nonce: encodeBytes(nonce),
+      ciphertext: encodeBytes(ciphertext),
+    };
+    const signature = await signWithDomain(
+      "uqzera:msg:v2",
+      buildDoubleRatchetSignatureBytes(unsigned),
+      senderIdentity.signingPrivateKey,
+    );
+    return {
+      envelope: {
+        ...unsigned,
+        signature: encodeBytes(signature),
+      },
+      session: {
+        ...session,
+        sendChainKey: nextChainKey,
+        sendCounter: session.sendCounter + 1,
+      },
+    };
+  } finally {
+    zeroMemory(messageKey, sodium);
+    zeroMemory(plaintext, sodium);
+  }
+}
+
+function parseInnerPayloadBytes(plaintext: Uint8Array): InnerPayload {
+  const parsed: unknown = JSON.parse(decodeUtf8(plaintext));
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("type" in parsed) ||
+    !("content" in parsed) ||
+    (parsed.type !== "text" &&
+      parsed.type !== "image" &&
+      parsed.type !== "file" &&
+      parsed.type !== "system") ||
+    typeof parsed.content !== "string" ||
+    parsed.content.length > 10_000_000
+  ) {
+    throw new Error("Double Ratchet envelope contains an invalid message payload.");
+  }
+  const payload: InnerPayload = {
+    type: parsed.type,
+    content: parsed.content,
+  };
+  if ("ephemeralTimer" in parsed && typeof parsed.ephemeralTimer === "number") {
+    payload.ephemeralTimer = parsed.ephemeralTimer;
+  }
+  if ("attachment" in parsed && parsed.attachment !== undefined) {
+    if (!isValidAttachment(parsed.attachment)) {
+      throw new Error("Double Ratchet envelope contains an invalid attachment.");
+    }
+    payload.attachment = parsed.attachment;
+  }
+  if ("replyTo" in parsed && parsed.replyTo !== undefined) {
+    if (!isValidReplyRef(parsed.replyTo)) {
+      throw new Error("Double Ratchet envelope contains an invalid reply reference.");
+    }
+    payload.replyTo = parsed.replyTo;
+  }
+  return payload;
+}
+
+/**
+ * Verifies the domain-separated signature and anti-replay tracker, advances
+ * the DH and symmetric receiving chains (or consumes a stashed skipped key),
+ * and decrypts the AEAD v2 payload.
+ */
+export async function decryptDoubleRatchetMessage(
+  session: DoubleRatchetSession,
+  envelope: DoubleRatchetEnvelope,
+  options?: { checkReplay?: boolean },
+): Promise<{ payload: InnerPayload; session: DoubleRatchetSession }> {
+  const sodium = await initCrypto();
+  if (
+    envelope.protocolVersion !== "v2" ||
+    !envelope.id ||
+    !envelope.senderPubKey ||
+    !envelope.recipientPubKey ||
+    !Number.isSafeInteger(envelope.timestamp) ||
+    envelope.timestamp < 0 ||
+    !envelope.header ||
+    !envelope.header.dhPubKey ||
+    !Number.isSafeInteger(envelope.header.counter) ||
+    envelope.header.counter < 0 ||
+    !Number.isSafeInteger(envelope.header.prevChainLength) ||
+    envelope.header.prevChainLength < 0
+  ) {
+    throw new Error("Double Ratchet envelope has invalid metadata.");
+  }
+
+  const senderSigningKey = decodeBytes(envelope.senderPubKey);
+  const signature = decodeBytes(envelope.signature);
+  const unsigned: Omit<DoubleRatchetEnvelope, "signature"> = {
+    protocolVersion: envelope.protocolVersion,
+    id: envelope.id,
+    senderPubKey: envelope.senderPubKey,
+    recipientPubKey: envelope.recipientPubKey,
+    timestamp: envelope.timestamp,
+    header: envelope.header,
+    nonce: envelope.nonce,
+    ciphertext: envelope.ciphertext,
+  };
+  const sigValid = await verifyWithDomain(
+    "uqzera:msg:v2",
+    buildDoubleRatchetSignatureBytes(unsigned),
+    signature,
+    senderSigningKey,
+  );
+  if (!sigValid) {
+    throw new Error("Double Ratchet envelope signature is invalid.");
+  }
+
+  if (
+    options?.checkReplay !== false &&
+    seenEnvelopes.checkAndRecord(envelope.senderPubKey, envelope.id)
+  ) {
+    throw new Error("Replayed Double Ratchet envelope detected.");
+  }
+
+  const meta: AeadMetadata = {
+    senderPubKey: envelope.senderPubKey,
+    recipientPubKey: envelope.recipientPubKey,
+    messageId: envelope.id,
+    protocolVersion: "v2",
+    timestamp: envelope.timestamp,
+  };
+
+  const skipKey = `${envelope.header.dhPubKey}:${envelope.header.counter}`;
+  const stashedKey = session.drSkippedKeys.get(skipKey);
+  if (stashedKey) {
+    session.drSkippedKeys.delete(skipKey);
+    let plaintext: Uint8Array | undefined;
+    try {
+      plaintext = await decryptAeadV2(
+        decodeBytes(envelope.ciphertext),
+        decodeBytes(envelope.nonce),
+        stashedKey,
+        meta,
+      );
+      return { payload: parseInnerPayloadBytes(plaintext), session };
+    } finally {
+      zeroMemory(stashedKey, sodium);
+      zeroMemory(plaintext, sodium);
+    }
+  }
+
+  const incomingDhPub = decodeBytes(envelope.header.dhPubKey);
+  if (incomingDhPub.byteLength !== sodium.crypto_box_PUBLICKEYBYTES) {
+    throw new Error("Double Ratchet header DH public key has an invalid length.");
+  }
+
+  let current = session;
+  const needsDhRatchet =
+    !current.dhRecvPublicKey ||
+    !sodium.memcmp(
+      toSodiumBytes(sodium, incomingDhPub),
+      toSodiumBytes(sodium, current.dhRecvPublicKey),
+    );
+
+  if (needsDhRatchet) {
+    if (current.dhRecvPublicKey && current.receiveChainKey.byteLength === sodium.crypto_secretbox_KEYBYTES) {
+      current = skipDoubleRatchetKeys(current, envelope.header.prevChainLength, sodium);
+    }
+    current = await dhRatchetStep(current, incomingDhPub);
+  }
+
+  current = skipDoubleRatchetKeys(current, envelope.header.counter, sodium);
+
+  const { messageKey, nextChainKey } = kdfChainStep(sodium, current.receiveChainKey);
+  zeroMemory(current.receiveChainKey, sodium);
+  current = {
+    ...current,
+    receiveChainKey: nextChainKey,
+    receiveCounter: current.receiveCounter + 1,
+  };
+
+  let plaintext: Uint8Array | undefined;
+  try {
+    plaintext = await decryptAeadV2(
+      decodeBytes(envelope.ciphertext),
+      decodeBytes(envelope.nonce),
+      messageKey,
+      meta,
+    );
+    return { payload: parseInnerPayloadBytes(plaintext), session: current };
+  } finally {
+    zeroMemory(messageKey, sodium);
+    zeroMemory(plaintext, sodium);
+  }
+}
+
+// ============================================================================
+// UQZERA VAULT PROTOCOL v1.11.3 Phase 3:
+// C-28 Dominant Peer Ordering, Transcript_final & RK_0 Derivation, Cert_i,
+// and C-19 Per-sessionId resetCounter Namespace
+// ============================================================================
+
+const RATCHET_INIT_LABEL = "uqzera:v1.9:ratchet-init";
+const DEVICE_CERT_DOMAIN = textEncoder.encode("uqzera:v1.11.3:device-cert\x00");
+
+async function sha256Digest(bytes: Uint8Array): Promise<Uint8Array> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  const out = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return new Uint8Array(out);
+}
+
+/**
+ * Computes the canonical 32-byte composite peer identifier:
+ * `peerId = vaultId (16B UUID) || deviceId (16B UUID)`.
+ */
+export function computeCompositePeerId(
+  vaultId: Uint8Array,
+  deviceId: Uint8Array,
+): Uint8Array {
+  if (vaultId.byteLength !== 16 || deviceId.byteLength !== 16) {
+    throw new Error("vaultId and deviceId must each be 16-byte UUID buffers.");
+  }
+  return concatBytes(toNativeBytes(vaultId), toNativeBytes(deviceId));
+}
+
+/**
+ * Deterministic Dominant Peer ordering (C-28):
+ * `Dominant(A, B) = max((vaultId_A || deviceId_A), (vaultId_B || deviceId_B))`
+ * in raw 32-byte unsigned lexicographical order.
+ */
+export function resolvePeerDominance(
+  peerIdA: Uint8Array,
+  peerIdB: Uint8Array,
+): {
+  dominantId: Uint8Array;
+  subordinateId: Uint8Array;
+  isADominant: boolean;
+} {
+  const a = toNativeBytes(peerIdA);
+  const b = toNativeBytes(peerIdB);
+  if (a.byteLength !== 32 || b.byteLength !== 32) {
+    throw new Error("Composite peer IDs must be 32 bytes.");
+  }
+  const cmp = compareBytesLexicographic(a, b);
+  if (cmp === 0) {
+    throw new Error("Cannot elect session dominance between identical (vaultId || deviceId) peers.");
+  }
+  if (cmp > 0) {
+    return { dominantId: a, subordinateId: b, isADominant: true };
+  }
+  return { dominantId: b, subordinateId: a, isADominant: false };
+}
+
+export interface FinalElectionTranscriptInput {
+  sessionGeneration: bigint | number;
+  winningSessionId: string | Uint8Array;
+  winningProposalHash: Uint8Array;
+  dominantId: Uint8Array;
+  subordinateId: Uint8Array;
+  dominantEphemeralPub: Uint8Array;
+  subordinateEphemeralPub: Uint8Array;
+}
+
+/**
+ * Builds the canonical deterministic CBOR `Transcript_final` (C-28):
+ * `CBOR_det({
+ *   0: sessionGeneration,
+ *   1: winningSessionId,
+ *   2: winningProposalHash,
+ *   3: dominantId,
+ *   4: subordinateId,
+ *   5: dominantEphemeralPub,
+ *   6: subordinateEphemeralPub
+ * })`
+ */
+export function buildFinalElectionTranscript(
+  input: FinalElectionTranscriptInput,
+): Uint8Array {
+  const gen = BigInt(input.sessionGeneration);
+  if (gen < BigInt(0)) {
+    throw new Error("sessionGeneration must be non-negative.");
+  }
+  const propHash = toNativeBytes(input.winningProposalHash);
+  const domId = toNativeBytes(input.dominantId);
+  const subId = toNativeBytes(input.subordinateId);
+  const domEph = toNativeBytes(input.dominantEphemeralPub);
+  const subEph = toNativeBytes(input.subordinateEphemeralPub);
+
+  if (
+    propHash.byteLength !== 32 ||
+    domId.byteLength !== 32 ||
+    subId.byteLength !== 32 ||
+    domEph.byteLength !== 32 ||
+    subEph.byteLength !== 32
+  ) {
+    throw new Error("winningProposalHash, peer IDs, and ephemeral public keys must each be 32 bytes.");
+  }
+  if (compareBytesLexicographic(domId, subId) <= 0) {
+    throw new Error("Invalid dominance role mapping: dominantId must be strictly greater than subordinateId.");
+  }
+  const sessionIdVal =
+    typeof input.winningSessionId === "string"
+      ? input.winningSessionId
+      : toNativeBytes(input.winningSessionId);
+  if (
+    (typeof sessionIdVal === "string" && sessionIdVal.length === 0) ||
+    (sessionIdVal instanceof Uint8Array && sessionIdVal.byteLength === 0)
+  ) {
+    throw new Error("winningSessionId must be non-empty.");
+  }
+
+  return encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, gen],
+      [1, sessionIdVal],
+      [2, propHash],
+      [3, domId],
+      [4, subId],
+      [5, domEph],
+      [6, subEph],
+    ]),
+  );
+}
+
+/**
+ * Derives `RK_0` via RFC 5869 HKDF-SHA256:
+ * - `DH = X25519(myEphPriv, peerEphPub)` (hard-rejects all-zero DH output)
+ * - `RK_0 = HKDF-SHA256(ikm = DH, salt = winningProposalHash, info = lp("uqzera:v1.9:ratchet-init") || SHA-256(Transcript_final), len = 32)`
+ */
+export async function deriveElectionRootKey(
+  params: FinalElectionTranscriptInput & {
+    localPeerId: Uint8Array;
+    localEphemeralPriv: Uint8Array;
+    localEphemeralPub: Uint8Array;
+    remoteEphemeralPub: Uint8Array;
+  },
+): Promise<{
+  rk0: Uint8Array;
+  transcriptFinal: Uint8Array;
+  transcriptHash: Uint8Array;
+  isLocalDominant: boolean;
+}> {
+  const sodium = await initCrypto();
+  const localId = toNativeBytes(params.localPeerId);
+  const domId = toNativeBytes(params.dominantId);
+  const subId = toNativeBytes(params.subordinateId);
+  const localPub = toNativeBytes(params.localEphemeralPub);
+  const remotePub = toNativeBytes(params.remoteEphemeralPub);
+  const domEph = toNativeBytes(params.dominantEphemeralPub);
+  const subEph = toNativeBytes(params.subordinateEphemeralPub);
+
+  let isLocalDominant: boolean;
+  if (compareBytesLexicographic(localId, domId) === 0) {
+    isLocalDominant = true;
+    if (
+      compareBytesLexicographic(localPub, domEph) !== 0 ||
+      compareBytesLexicographic(remotePub, subEph) !== 0
+    ) {
+      throw new Error("Ephemeral public keys do not match Dominant/Subordinate transcript slots.");
+    }
+  } else if (compareBytesLexicographic(localId, subId) === 0) {
+    isLocalDominant = false;
+    if (
+      compareBytesLexicographic(localPub, subEph) !== 0 ||
+      compareBytesLexicographic(remotePub, domEph) !== 0
+    ) {
+      throw new Error("Ephemeral public keys do not match Dominant/Subordinate transcript slots.");
+    }
+  } else {
+    throw new Error("localPeerId matches neither dominantId nor subordinateId.");
+  }
+
+  const transcriptFinal = buildFinalElectionTranscript(params);
+  const transcriptHash = await sha256Digest(transcriptFinal);
+  const hkdfInfo = concatBytes(lengthPrefixU16(RATCHET_INIT_LABEL), transcriptHash);
+
+  let dhShared: Uint8Array | undefined;
+  let prk: Uint8Array | undefined;
+  let saltSodium: Uint8Array | undefined;
+  let ikmSodium: Uint8Array | undefined;
+  let t1Input: Uint8Array | undefined;
+  try {
+    dhShared = computeValidatedX25519(
+      sodium,
+      params.localEphemeralPriv,
+      params.remoteEphemeralPub,
+    );
+    saltSodium = toSodiumBytes(sodium, params.winningProposalHash);
+    ikmSodium = toSodiumBytes(sodium, dhShared);
+    // RFC 5869 Extract: PRK = HMAC-SHA256(key = salt, msg = IKM)
+    prk = sodium.crypto_auth_hmacsha256(ikmSodium, saltSodium);
+    // RFC 5869 Expand (L = 32 -> T(1) = HMAC-SHA256(key = PRK, msg = info || 0x01))
+    t1Input = toSodiumBytes(sodium, concatBytes(hkdfInfo, Uint8Array.of(0x01)));
+    const rk0 = toNativeBytes(sodium.crypto_auth_hmacsha256(t1Input, prk));
+    return {
+      rk0,
+      transcriptFinal,
+      transcriptHash,
+      isLocalDominant,
+    };
+  } finally {
+    zeroMemory(dhShared, sodium);
+    zeroMemory(prk, sodium);
+    zeroMemory(saltSodium, sodium);
+    zeroMemory(ikmSodium, sodium);
+    zeroMemory(t1Input, sodium);
+  }
+}
+
+/**
+ * Derives an activated DoubleRatchetSession from `(rk0, isLocalDominant)` so both
+ * peers can immediately transmit or receive regardless of whether Outcome 1 or
+ * Outcome 2 occurred.
+ */
+export async function deriveActivatedDoubleRatchetFromElection(params: {
+  rk0: Uint8Array;
+  isLocalDominant: boolean;
+  remotePubKey: string;
+  localEphemeralKeyPair: { publicKey: Uint8Array; privateKey: Uint8Array };
+  remoteEphemeralPub: Uint8Array;
+  sessionId: string;
+  sessionGeneration: bigint;
+}): Promise<DoubleRatchetSession> {
+  const sodium = await initCrypto();
+  const domChainInfo = textEncoder.encode("uqzera:v1.11.3:dom-send-chain\x01");
+  const subChainInfo = textEncoder.encode("uqzera:v1.11.3:sub-send-chain\x01");
+  const rkSodium = toSodiumBytes(sodium, params.rk0);
+  try {
+    const domChain = toNativeBytes(
+      sodium.crypto_auth_hmacsha256(toSodiumBytes(sodium, domChainInfo), rkSodium),
+    );
+    const subChain = toNativeBytes(
+      sodium.crypto_auth_hmacsha256(toSodiumBytes(sodium, subChainInfo), rkSodium),
+    );
+    return {
+      remotePubKey: params.remotePubKey,
+      rootKey: params.rk0.slice(),
+      dhSendPrivateKey: params.localEphemeralKeyPair.privateKey.slice(),
+      dhSendPublicKey: params.localEphemeralKeyPair.publicKey.slice(),
+      dhRecvPublicKey: params.remoteEphemeralPub.slice(),
+      sendChainKey: params.isLocalDominant ? domChain : subChain,
+      receiveChainKey: params.isLocalDominant ? subChain : domChain,
+      sendCounter: 0,
+      receiveCounter: 0,
+      prevSendChainLength: 0,
+      drSkippedKeys: new Map(),
+      sessionId: params.sessionId,
+      sessionGeneration: params.sessionGeneration,
+      lastResetCounter: 0,
+    };
+  } finally {
+    zeroMemory(rkSodium, sodium);
+  }
+}
+
+export interface PeerDeviceCertificate {
+  vaultId: Uint8Array; // 16B
+  deviceId: Uint8Array; // 16B
+  deviceSigningPubKey: Uint8Array; // 32B Ed25519
+  deviceEncryptionPubKey: Uint8Array; // 32B X25519
+  issuedEpoch: bigint;
+  expiresAtMs: bigint;
+  rootSignature: Uint8Array; // 64B Ed25519 signed by peer root signing key
+}
+
+export function buildDeviceCertSigningBytes(
+  cert: Omit<PeerDeviceCertificate, "rootSignature">,
+): Uint8Array {
+  if (
+    cert.vaultId.byteLength !== 16 ||
+    cert.deviceId.byteLength !== 16 ||
+    cert.deviceSigningPubKey.byteLength !== 32 ||
+    cert.deviceEncryptionPubKey.byteLength !== 32 ||
+    cert.issuedEpoch <= BigInt(0) ||
+    cert.expiresAtMs <= BigInt(0)
+  ) {
+    throw new Error("Invalid PeerDeviceCertificate field lengths or epoch/expiry.");
+  }
+  const cbor = encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, toNativeBytes(cert.vaultId)],
+      [1, toNativeBytes(cert.deviceId)],
+      [2, toNativeBytes(cert.deviceSigningPubKey)],
+      [3, toNativeBytes(cert.deviceEncryptionPubKey)],
+      [4, cert.issuedEpoch],
+      [5, cert.expiresAtMs],
+    ]),
+  );
+  return concatBytes(DEVICE_CERT_DOMAIN, cbor);
+}
+
+export async function signPeerDeviceCertificate(
+  cert: Omit<PeerDeviceCertificate, "rootSignature">,
+  rootSigningPrivateKey: Uint8Array,
+): Promise<PeerDeviceCertificate> {
+  const rootSignature = await signMessage(
+    buildDeviceCertSigningBytes(cert),
+    rootSigningPrivateKey,
+  );
+  return {
+    vaultId: toNativeBytes(cert.vaultId),
+    deviceId: toNativeBytes(cert.deviceId),
+    deviceSigningPubKey: toNativeBytes(cert.deviceSigningPubKey),
+    deviceEncryptionPubKey: toNativeBytes(cert.deviceEncryptionPubKey),
+    issuedEpoch: cert.issuedEpoch,
+    expiresAtMs: cert.expiresAtMs,
+    rootSignature,
+  };
+}
+
+export async function verifyPeerDeviceCertificate(
+  cert: PeerDeviceCertificate,
+  expectedRootSigningPubKey: Uint8Array,
+  nowMs: bigint = BigInt(Date.now()),
+): Promise<boolean> {
+  if (
+    !cert ||
+    expectedRootSigningPubKey.byteLength !== 32 ||
+    cert.rootSignature?.byteLength !== 64
+  ) {
+    return false;
+  }
+  if (cert.expiresAtMs <= nowMs) {
+    return false;
+  }
+  try {
+    return await verifySignature(
+      buildDeviceCertSigningBytes(cert),
+      toNativeBytes(cert.rootSignature),
+      toNativeBytes(expectedRootSigningPubKey),
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// C-19: Per-sessionId resetCounter Namespace
+// ============================================================================
+
+export interface SessionResetNamespaceState {
+  sessionGeneration: bigint;
+  activeSessionId: string | null;
+  perSessionLastResetCounter: Record<string, number>;
+  retiredSessionIds: string[];
+}
+
+export class ResetCounterRejectionError extends Error {
+  readonly code: "SESSION_RETIRED" | "STALE_GENERATION" | "UNKNOWN_SESSION_ID" | "STALE_RESET_COUNTER";
+  constructor(
+    code: "SESSION_RETIRED" | "STALE_GENERATION" | "UNKNOWN_SESSION_ID" | "STALE_RESET_COUNTER",
+    message: string,
+  ) {
+    super(message);
+    this.name = "ResetCounterRejectionError";
+    this.code = code;
+  }
+}
+
+export function createResetNamespaceState(
+  initial?: Partial<SessionResetNamespaceState>,
+): SessionResetNamespaceState {
+  return {
+    sessionGeneration: initial?.sessionGeneration ?? BigInt(0),
+    activeSessionId: initial?.activeSessionId ?? null,
+    perSessionLastResetCounter: { ...(initial?.perSessionLastResetCounter ?? {}) },
+    retiredSessionIds: [...(initial?.retiredSessionIds ?? [])],
+  };
+}
+
+/**
+ * Activates `(sessionGeneration + 1, newSessionId)` with `lastResetCounter = 0`
+ * and retires the prior `activeSessionId` so old-session replays remain permanently
+ * rejected (C-19 / T-39).
+ */
+export function activateSessionInResetNamespace(
+  state: SessionResetNamespaceState,
+  params: { sessionGeneration: bigint; sessionId: string },
+): SessionResetNamespaceState {
+  if (!params.sessionId) {
+    throw new Error("sessionId must be non-empty.");
+  }
+  if (params.sessionGeneration !== state.sessionGeneration + BigInt(1)) {
+    throw new Error(
+      `Invalid generation jump: expected ${(state.sessionGeneration + BigInt(1)).toString()}, got ${params.sessionGeneration.toString()}.`,
+    );
+  }
+  if (
+    state.retiredSessionIds.includes(params.sessionId) ||
+    state.activeSessionId === params.sessionId
+  ) {
+    throw new Error("Cannot activate a previously used or retired sessionId.");
+  }
+  const retired = [...state.retiredSessionIds];
+  if (state.activeSessionId && !retired.includes(state.activeSessionId)) {
+    retired.push(state.activeSessionId);
+  }
+  return {
+    sessionGeneration: params.sessionGeneration,
+    activeSessionId: params.sessionId,
+    perSessionLastResetCounter: {
+      ...state.perSessionLastResetCounter,
+      [params.sessionId]: 0,
+    },
+    retiredSessionIds: retired,
+  };
+}
+
+/**
+ * Validates an inbound control/ratchet frame carrying `(sessionGeneration, sessionId, resetCounter)`:
+ * - Rejects retired `sessionId`s (`SESSION_RETIRED`), even if `resetCounter` is higher.
+ * - Rejects `sessionGeneration !== state.sessionGeneration` or mismatched `sessionId`.
+ * - For `isInitialActivationFrame === true` on a newly activated session whose
+ *   `lastResetCounter === 0`, accepts `resetCounter === 0` once without decrementing.
+ * - For all reset frames on an existing `sessionId`, strictly rejects
+ *   `resetCounter <= state.perSessionLastResetCounter[sessionId]` (`STALE_RESET_COUNTER`)
+ *   and advances `perSessionLastResetCounter[sessionId] = resetCounter`.
+ */
+export function validateAndAdvanceResetCounter(
+  state: SessionResetNamespaceState,
+  frame: {
+    sessionGeneration: bigint;
+    sessionId: string;
+    resetCounter: number;
+    isInitialSessionFrame?: boolean;
+  },
+): SessionResetNamespaceState {
+  if (!Number.isSafeInteger(frame.resetCounter) || frame.resetCounter < 0) {
+    throw new ResetCounterRejectionError("STALE_RESET_COUNTER", "resetCounter must be a non-negative integer.");
+  }
+  if (state.retiredSessionIds.includes(frame.sessionId)) {
+    throw new ResetCounterRejectionError(
+      "SESSION_RETIRED",
+      `Session '${frame.sessionId}' is retired; replay rejected.`,
+    );
+  }
+  if (frame.sessionGeneration !== state.sessionGeneration) {
+    throw new ResetCounterRejectionError(
+      "STALE_GENERATION",
+      `Expected sessionGeneration ${state.sessionGeneration.toString()}, received ${frame.sessionGeneration.toString()}.`,
+    );
+  }
+  if (state.activeSessionId !== frame.sessionId) {
+    throw new ResetCounterRejectionError(
+      "UNKNOWN_SESSION_ID",
+      `Session '${frame.sessionId}' is not the active session.`,
+    );
+  }
+
+  const lastCounter = state.perSessionLastResetCounter[frame.sessionId] ?? 0;
+
+  if (frame.isInitialSessionFrame && frame.resetCounter === 0 && lastCounter === 0) {
+    return state;
+  }
+
+  if (frame.resetCounter <= lastCounter) {
+    throw new ResetCounterRejectionError(
+      "STALE_RESET_COUNTER",
+      `resetCounter ${frame.resetCounter} <= lastResetCounter ${lastCounter} for session '${frame.sessionId}'.`,
+    );
+  }
+
+  return {
+    ...state,
+    perSessionLastResetCounter: {
+      ...state.perSessionLastResetCounter,
+      [frame.sessionId]: frame.resetCounter,
+    },
+  };
+}
+

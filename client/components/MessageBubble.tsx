@@ -18,11 +18,40 @@ import { useChatStore } from "../store/useChatStore";
 import { useSettingsStore, type DensityMode, type CornerMode } from "../store/useSettingsStore";
 import { type ChatMessage } from "../types/index";
 import { parseSafeMarkdown } from "../lib/safeMarkdown";
+import { validateSafeExternalUrl } from "../lib/securityHardening";
 import { applyPollVote, parsePollMessage, type PollPayload } from "../lib/slashCommands";
 import { ClockPendingIcon } from "./icons/outline/ClockPendingIcon";
 import { SingleTickSentIcon } from "./icons/outline/SingleTickSentIcon";
 import { DoubleTickReadIcon } from "./icons/outline/DoubleTickReadIcon";
 import { FailedMessageIcon } from "./icons/outline/FailedMessageIcon";
+
+const EXTERNAL_URL_RE = /((?:https?|mailto|javascript|data|vbscript):[^\s<>]+)/gi;
+
+function renderTextWithSafeLinks(text: string): React.ReactNode {
+  if (!EXTERNAL_URL_RE.test(text)) return text;
+  EXTERNAL_URL_RE.lastIndex = 0;
+  const parts = text.split(EXTERNAL_URL_RE);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      const safeHref = validateSafeExternalUrl(part);
+      if (safeHref) {
+        return (
+          <a
+            key={idx}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="underline underline-offset-2 hover:opacity-80"
+          >
+            {part}
+          </a>
+        );
+      }
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 type DisplayStatus = ChatMessage["status"] | "failed";
 
@@ -767,7 +796,7 @@ function MessageBubble({
                           </pre>
                         );
                       }
-                      return <React.Fragment key={idx}>{seg.value}</React.Fragment>;
+                      return <React.Fragment key={idx}>{renderTextWithSafeLinks(seg.value)}</React.Fragment>;
                     })}
                   </div>
                 );
@@ -779,7 +808,7 @@ function MessageBubble({
                     isMe ? "text-[var(--bubble-out-text)]" : "text-[var(--text-primary)]"
                   } ${monospaceKeys ? "font-mono" : ""}`}
                 >
-                  {message.content}
+                  {renderTextWithSafeLinks(message.content)}
                 </p>
               );
             })()}

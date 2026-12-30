@@ -6,6 +6,8 @@ export interface AppLockRecord {
   pinHash: string;
   duressSalt?: string;
   duressHash?: string;
+  webAuthnEnabled?: boolean;
+  webAuthnCredentialId?: string;
 }
 
 const APP_LOCK_STORAGE_KEY = "uqzera.app-lock.v1";
@@ -202,5 +204,119 @@ export function resetAppLockThrottle(): void {
     window.localStorage.removeItem(APP_LOCK_THROTTLE_KEY);
   } catch {
     // ignore
+  }
+}
+
+export function isWebAuthnSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.PublicKeyCredential !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.credentials?.create === "function" &&
+    typeof navigator.credentials?.get === "function"
+  );
+}
+
+export async function registerAppLockWebAuthn(): Promise<string> {
+  if (!isWebAuthnSupported()) {
+    throw new Error("Passkey unlock is not supported in this browser.");
+  }
+  const existing = loadAppLockRecord();
+  if (!existing) {
+    throw new Error("Configure an App Lock PIN before enabling Passkey unlock.");
+  }
+
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const userId = crypto.getRandomValues(new Uint8Array(16));
+  const hostname =
+    typeof window !== "undefined" && window.location?.hostname
+      ? window.location.hostname
+      : undefined;
+
+  const credential = (await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: {
+        name: "UQZERA",
+        ...(hostname ? { id: hostname } : {}),
+      },
+      user: {
+        id: userId,
+        name: "uqzera-local-vault",
+        displayName: "UQZERA Local Vault",
+      },
+      pubKeyCredParams: [
+        { type: "public-key", alg: -7 },
+        { type: "public-key", alg: -257 },
+      ],
+      authenticatorSelection: {
+        userVerification: "required",
+      },
+      timeout: 60_000,
+      attestation: "none",
+    },
+  })) as PublicKeyCredential | null;
+
+  if (!credential) {
+    throw new Error("Passkey registration was cancelled.");
+  }
+
+  const credentialId = credential.rawId
+    ? bytesToBase64(new Uint8Array(credential.rawId))
+    : credential.id;
+  if (!credentialId) {
+    throw new Error("Passkey registration returned an empty credential ID.");
+  }
+
+  saveAppLockRecord({
+    ...existing,
+    webAuthnEnabled: true,
+    webAuthnCredentialId: credentialId,
+  });
+
+  return credentialId;
+}
+
+export function disableAppLockWebAuthn(): void {
+  const existing = loadAppLockRecord();
+  if (!existing) return;
+  const next: AppLockRecord = { ...existing, webAuthnEnabled: false };
+  delete next.webAuthnCredentialId;
+  saveAppLockRecord(next);
+}
+
+export async function verifyAppLockWebAuthn(
+  record: AppLockRecord,
+): Promise<boolean> {
+  if (
+    !record.webAuthnEnabled ||
+    !record.webAuthnCredentialId ||
+    !isWebAuthnSupported()
+  ) {
+    return false;
+  }
+
+  try {
+    const rawCredId = base64ToBytes(record.webAuthnCredentialId);
+    const credIdBuffer = new Uint8Array(rawCredId.byteLength);
+    credIdBuffer.set(rawCredId);
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge,
+        allowCredentials: [
+          {
+            id: credIdBuffer.buffer,
+            type: "public-key",
+          },
+        ],
+        userVerification: "required",
+        timeout: 60_000,
+      },
+    });
+    return assertion !== null;
+  } catch {
+    return false;
   }
 }

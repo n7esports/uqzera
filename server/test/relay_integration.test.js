@@ -83,6 +83,7 @@ function spawnRelay(envOverrides = {}) {
   delete env.UQZERA_ALLOWED_ORIGINS;
   delete env.UQZERA_RELAY_LOG;
   delete env.NODE_ENV;
+  env.UQZERA_QUEUE_PATH = ":memory:";
   Object.assign(env, envOverrides);
   for (const [k, v] of Object.entries(envOverrides)) {
     if (v === undefined) delete env[k];
@@ -198,9 +199,14 @@ function connectWs(url, origin) {
 function createWsClient(ws) {
   const queue = [];
   const waiters = [];
+  let challenge = null;
 
   const onMessage = (raw) => {
     const parsed = JSON.parse(raw.toString("utf8"));
+    if (parsed && parsed.type === "challenge" && typeof parsed.nonce === "string") {
+      challenge = parsed.nonce;
+      return;
+    }
     if (waiters.length > 0) {
       const waiter = waiters.shift();
       waiter.resolve(parsed);
@@ -398,6 +404,19 @@ test("integration: rejects unauthenticated and unsigned subscribe/ack over live 
       assert.equal(subTampered.status, "error");
       assert.equal(subTampered.message, "Relay authentication failed");
 
+      // Unauthenticated ack (before socket has authenticated)
+      const ackNoAuth = await sendAndAwait(client, {
+        ...signedAck({
+          id: "ack-noauth",
+          identity: victim,
+          messageId: "msg-1",
+          authToken: validToken,
+        }),
+        authToken: undefined,
+      });
+      assert.equal(ackNoAuth.status, "error");
+      assert.equal(ackNoAuth.message, "Relay authentication failed");
+
       // Valid auth token, missing Ed25519 signature
       const subUnsigned = await sendAndAwait(client, {
         type: "subscribe",
@@ -422,7 +441,7 @@ test("integration: rejects unauthenticated and unsigned subscribe/ack over live 
       assert.equal(subWrongKey.status, "error");
       assert.equal(subWrongKey.message, "Invalid subscription route");
 
-      // Valid auth token, stale timestamp outside ±5 min window
+      // Valid auth token, stale timestamp outside ±2 min window
       const subStale = await sendAndAwait(
         client,
         signedSubscribe({
@@ -434,19 +453,6 @@ test("integration: rejects unauthenticated and unsigned subscribe/ack over live 
       );
       assert.equal(subStale.status, "error");
       assert.equal(subStale.message, "Invalid subscription route");
-
-      // Unauthenticated ack
-      const ackNoAuth = await sendAndAwait(client, {
-        ...signedAck({
-          id: "ack-noauth",
-          identity: victim,
-          messageId: "msg-1",
-          authToken: validToken,
-        }),
-        authToken: undefined,
-      });
-      assert.equal(ackNoAuth.status, "error");
-      assert.equal(ackNoAuth.message, "Relay authentication failed");
 
       // Valid auth token, unsigned ack
       const ackUnsigned = await sendAndAwait(client, {

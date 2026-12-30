@@ -27,6 +27,7 @@ import { useVaultStore } from "../../store/useVaultStore";
 import { decodeBytes, encodeBytes } from "../../lib/protocol";
 import { parseShareKey } from "../../lib/contracts/shareKey";
 import { buildShareId } from "../../lib/shareId";
+import { copyWithAutoClear } from "../../lib/securityHardening";
 import BoxQRCode from "../icons/BoxQRCode";
 
 export type AddPersonMode =
@@ -610,8 +611,8 @@ export default function AddPersonWorkspace({
 
   const handleCopyMyId = useCallback(async () => {
     if (!myShareId) return;
-    try {
-      await navigator.clipboard.writeText(myShareId);
+    const { copied } = await copyWithAutoClear(myShareId);
+    if (copied) {
       setCopiedId(true);
       showToast?.({
         id: "share-id-copied",
@@ -619,8 +620,6 @@ export default function AddPersonWorkspace({
         type: "success",
       });
       setTimeout(() => setCopiedId(false), 1800);
-    } catch {
-      // Ignore clipboard failure
     }
   }, [myShareId, showToast]);
 
@@ -637,12 +636,10 @@ export default function AddPersonWorkspace({
 
   const handleCopyFingerprint = useCallback(async () => {
     if (!safetyNumber) return;
-    try {
-      await navigator.clipboard.writeText(safetyNumber);
+    const { copied } = await copyWithAutoClear(safetyNumber);
+    if (copied) {
       setCopiedFp(true);
       setTimeout(() => setCopiedFp(false), 1800);
-    } catch {
-      // Ignore
     }
   }, [safetyNumber]);
 

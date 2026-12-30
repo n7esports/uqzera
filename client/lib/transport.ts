@@ -222,7 +222,7 @@ export class TransportManager {
       await this.acknowledge(packet.id);
       return;
     }
-    if (!(await verifySignedEnvelope(packet))) return;
+    if (!(await verifySignedEnvelope(packet, { checkReplay: true }))) return;
     if (this.stopped) return;
     await this.callbacks?.onMessage(packet);
     this.rememberMessage(packet.id);

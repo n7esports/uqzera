@@ -13,6 +13,8 @@ import { useVaultStore } from "../../store/useVaultStore";
 import { applyTabDisguise } from "../../lib/tabDisguise";
 import { attachAudioUnlockListeners } from "../../lib/notifications";
 import { useNavigationTransition } from "../shell/NavigationTransitionProvider";
+import { AppLockGate } from "../shell/AppLockGate";
+import { VaultRecoveryGate } from "../shell/VaultRecoveryGate";
 
 export const QUICK_HIDE_EVENT = "uqzera:quick-hide";
 
@@ -462,6 +464,9 @@ export function WorkspaceEffectsProvider({ children }: { children: React.ReactNo
           </div>
         </div>
       )}
+
+      <AppLockGate />
+      <VaultRecoveryGate />
     </>
   );
 }

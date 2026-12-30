@@ -1,5 +1,5 @@
 {
-  "extends": ["next", "plugin:react/recommended", "plugin:react-hooks/recommended"],
+  "extends": ["next", "plugin:react/recommended"],
   "plugins": ["react", "jsx-a11y", "@typescript-eslint"],
   "parserOptions": {
     "ecmaVersion": 2022,

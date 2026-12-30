@@ -56,12 +56,13 @@ export const viewport: Viewport = {
 
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('uqzera-theme');if(t!=='light'&&t!=='dark'){var s=localStorage.getItem('uqzera-settings');if(s){var p=JSON.parse(s);var st=p&&p.state&&p.state.theme;if(st==='light'||st==='dark')t=st;}}if(t!=='light'&&t!=='dark')t='dark';var d=document.documentElement;d.setAttribute('data-theme',t);d.classList.toggle('dark',t==='dark');d.classList.toggle('light',t==='light');}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const nonce = headers().get('x-nonce') ?? undefined;
+  const headerList = await headers();
+  const nonce = headerList.get('x-nonce') ?? undefined;
   return (
     <html
       lang="en"

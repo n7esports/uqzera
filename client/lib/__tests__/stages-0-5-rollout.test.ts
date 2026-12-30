@@ -7,7 +7,13 @@ import {
   parsePollMessage,
   parseSlashCommand,
 } from "../slashCommands";
-import { createAppLockRecord, verifyAppLockPin } from "../appLock";
+import {
+  checkAppLockThrottle,
+  createAppLockRecord,
+  resetAppLockThrottle,
+  saveAppLockRecord,
+  verifyAppLockPin,
+} from "../appLock";
 import { decryptBackupPayload, encryptBackupPayload } from "../encryptedBackup";
 import {
   dispatchNotification,
@@ -15,6 +21,7 @@ import {
 } from "../notifications";
 import {
   PENDING_REQUESTS_STORAGE_KEY,
+  savePendingRequestsToStorage,
   useChatStore,
 } from "../../store/useChatStore";
 
@@ -193,19 +200,157 @@ describe("Stage 0: Live pending requests reactive store + cross-tab storage sync
       {
         senderEncryptionPubKey: "a".repeat(64),
         senderPubKey: "b".repeat(64),
-        firstMessageId: "req-1",
-        preview: "Hello from peer",
-        timestamp: Date.now(),
-        messages: [],
+        packet: null,
+        packets: [],
+        receivedAt: Date.now(),
       },
     ];
     window.localStorage.setItem(PENDING_REQUESTS_STORAGE_KEY, JSON.stringify(sample));
     useChatStore.getState().syncPendingRequestsFromStorage();
     expect(useChatStore.getState().pendingRequests).toHaveLength(1);
     expect(useChatStore.getState().pendingRequests[0].senderEncryptionPubKey).toBe("a".repeat(64));
+    expect(useChatStore.getState().pendingRequests[0].packet).toBeNull();
     window.localStorage.removeItem(PENDING_REQUESTS_STORAGE_KEY);
     useChatStore.getState().syncPendingRequestsFromStorage();
     expect(useChatStore.getState().pendingRequests).toHaveLength(0);
+  });
+
+  it("never persists plaintext preview or packet bodies to localStorage in savePendingRequestsToStorage", () => {
+    savePendingRequestsToStorage([
+      {
+        senderEncryptionPubKey: "c".repeat(64),
+        senderPubKey: "d".repeat(64),
+        packet: {
+          type: "message",
+          id: "req-secret-1",
+          senderPubKey: "d".repeat(64),
+          senderEncryptionPubKey: "c".repeat(64),
+          signature: "sig",
+          envelope: {
+            ciphertext: "Top secret message body",
+            nonce: "n",
+            counter: 0,
+            timestamp: 1700000000000,
+          },
+        },
+        packets: [],
+        receivedAt: 1700000000000,
+      },
+    ]);
+
+    const raw = window.localStorage.getItem(PENDING_REQUESTS_STORAGE_KEY) ?? "";
+    expect(raw).not.toContain("Top secret message body");
+    expect(raw).not.toContain("req-secret-1");
+    const parsed = JSON.parse(raw);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual({
+      senderEncryptionPubKey: "c".repeat(64),
+      senderPubKey: "d".repeat(64),
+      packet: null,
+      packets: [],
+      receivedAt: 1700000000000,
+    });
+
+    window.localStorage.removeItem(PENDING_REQUESTS_STORAGE_KEY);
+  });
+});
+
+describe("Security Audit: AppLockGate enforcement", () => {
+  afterEach(() => {
+    saveAppLockRecord(null);
+    resetAppLockThrottle();
+  });
+
+  it("locks when appLockEnabled and saved PIN exist, rejects wrong PINs with throttle, and unlocks on primary PIN", async () => {
+    const React = (await import("react")).default;
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { AppLockGate } = await import("../../components/shell/AppLockGate");
+    const { useSettingsStore } = await import("../../store/useSettingsStore");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const record = await createAppLockRecord("246810", "999999");
+    saveAppLockRecord(record);
+    resetAppLockThrottle();
+    useSettingsStore.getState().setAppLockEnabled(true);
+    useChatStore.setState({
+      messagesMap: { "chat-1": [{ id: "m1", text: "sensitive" }] },
+    });
+
+    const loadChatsSpy = vi
+      .spyOn(useChatStore.getState(), "loadChats")
+      .mockResolvedValue();
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(React.createElement(AppLockGate));
+    });
+
+    // Gate is engaged on mount and in-memory messagesMap is cleared
+    expect(host.querySelector('[data-testid="app-lock-gate"]')).not.toBeNull();
+    expect(useChatStore.getState().messagesMap).toEqual({});
+
+    const setInputValue = (value: string) => {
+      const input = host.querySelector(
+        '[data-testid="app-lock-pin-input"]',
+      ) as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const submitForm = async () => {
+      const form = host.querySelector("form") as HTMLFormElement;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await vi.waitFor(
+        async () => {
+          const btn = host.querySelector(
+            '[data-testid="app-lock-submit"]',
+          ) as HTMLButtonElement | null;
+          if (btn && btn.textContent === "Verifying...") {
+            throw new Error("Still verifying");
+          }
+        },
+        { timeout: 5000, interval: 25 },
+      );
+    };
+
+    // Wrong PIN increments throttle and stays locked
+    await act(async () => {
+      setInputValue("000000");
+    });
+    await submitForm();
+
+    expect(host.querySelector('[data-testid="app-lock-gate"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="app-lock-error"]')?.textContent).toMatch(
+      /incorrect pin/i,
+    );
+    expect(checkAppLockThrottle().failedAttempts).toBe(1);
+
+    // Primary PIN unlocks, resets throttle, and reloads chats
+    await act(async () => {
+      setInputValue("246810");
+    });
+    await submitForm();
+
+    expect(host.querySelector('[data-testid="app-lock-gate"]')).toBeNull();
+    expect(checkAppLockThrottle().failedAttempts).toBe(0);
+    expect(loadChatsSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    useSettingsStore.getState().setAppLockEnabled(false);
+    loadChatsSpy.mockRestore();
   });
 });
 
