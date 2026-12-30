@@ -362,7 +362,7 @@ export async function unwrapUnlockSlot(params: {
     if (!(vmk instanceof Uint8Array) || vmk.byteLength !== 32) {
       throw new ManifestSlotError("INVALID_SLOT_PAYLOAD", "Unwrapped VMK must be 32 bytes.");
     }
-    return { vmk: trackDEK(toNativeBytes(vmk)) };
+    return { vmk: trackDEK(new Uint8Array(vmk)) };
   } finally {
     zeroMemory(decrypted);
   }
@@ -463,8 +463,8 @@ export async function unwrapRootSlot(params: {
       throw new ManifestSlotError("INVALID_SLOT_PAYLOAD", "Invalid unwrapped root slot key lengths.");
     }
     return {
-      ikRoot: trackDEK(toNativeBytes(ikRoot)),
-      vmk: trackDEK(toNativeBytes(vmk)),
+      ikRoot: trackDEK(new Uint8Array(ikRoot)),
+      vmk: trackDEK(new Uint8Array(vmk)),
     };
   } finally {
     zeroMemory(decrypted);
@@ -597,9 +597,9 @@ export async function unwrapRecoverySlot(params: {
       throw new ManifestSlotError("INVALID_SLOT_PAYLOAD", "Invalid unwrapped rk-v1 key lengths.");
     }
     return {
-      ikRoot: trackDEK(toNativeBytes(ikRoot)),
-      vmk: trackDEK(toNativeBytes(vmk)),
-      anchor: toNativeBytes(anchor),
+      ikRoot: trackDEK(new Uint8Array(ikRoot)),
+      vmk: trackDEK(new Uint8Array(vmk)),
+      anchor: new Uint8Array(anchor),
     };
   } finally {
     zeroMemory(kek);

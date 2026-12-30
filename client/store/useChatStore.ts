@@ -326,6 +326,8 @@ function tryDecode32ByteKey(encoded: string): Uint8Array | null {
   }
 }
 
+const PRODUCTION_FALLBACK_RELAY = "wss://uqzera-private-messenger.onrender.com/";
+
 function resolveRelayUrl(): string | undefined {
   const settingsUrl = getRelayUrl(useSettingsStore.getState().relayUrl);
   const envUrl = getRelayUrl(process.env.NEXT_PUBLIC_RELAY_URL);
@@ -339,7 +341,7 @@ function resolveRelayUrl(): string | undefined {
   ) {
     return "ws://127.0.0.1:8080";
   }
-  return settingsUrl;
+  return PRODUCTION_FALLBACK_RELAY;
 }
 
 function stopTransport(): void {
@@ -985,6 +987,7 @@ function startTransportIfReady(): void {
           transportError: status === "connected" ? null : state.transportError,
         }));
         if (status === "connected") {
+          void activeOutbox?.flushNow().catch(() => {});
           void flushPendingReceiptsQueue();
           const activeId = useChatStore.getState().activeChatId;
           if (activeId) {
@@ -1576,8 +1579,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
           try {
             await transportManager.sendEnvelope(packet);
             status = "relayAccepted";
-          } catch {
+          } catch (sendErr) {
             status = "queued";
+            const msg =
+              sendErr instanceof Error
+                ? sendErr.message
+                : "Relay unavailable; message queued locally for delivery.";
+            set({ transportError: msg });
             if (activeOutbox) {
               await activeOutbox.enqueue(packet).catch(() => {});
             }

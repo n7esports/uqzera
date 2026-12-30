@@ -142,7 +142,11 @@ export async function encryptVaultPayload(
 ): Promise<EncryptedPayload> {
   const crypto = await initCrypto();
   const nonce = crypto.randombytes_buf(crypto.crypto_secretbox_NONCEBYTES);
-  const ciphertext = crypto.crypto_secretbox_easy(plaintext, nonce, vaultKey);
+  const ciphertext = crypto.crypto_secretbox_easy(
+    new Uint8Array(plaintext),
+    nonce,
+    new Uint8Array(vaultKey),
+  );
 
   return { ciphertext, nonce };
 }
@@ -153,7 +157,11 @@ export async function decryptVaultPayload(
   vaultKey: Uint8Array,
 ): Promise<Uint8Array> {
   const crypto = await initCrypto();
-  return crypto.crypto_secretbox_open_easy(ciphertext, nonce, vaultKey);
+  return crypto.crypto_secretbox_open_easy(
+    new Uint8Array(ciphertext),
+    new Uint8Array(nonce),
+    new Uint8Array(vaultKey),
+  );
 }
 
 // ============================================================================

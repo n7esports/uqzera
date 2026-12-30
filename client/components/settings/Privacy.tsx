@@ -462,66 +462,77 @@ function AppLockCard() {
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <input
-          type="password"
-          inputMode="numeric"
-          value={pin}
-          onChange={(e) => setPin(e.target.value)}
-          placeholder="Primary PIN (4-12 digits)"
-          aria-label="Primary App Lock PIN"
-          className="rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#10B981] focus:outline-none"
-        />
-        <input
-          type="password"
-          inputMode="numeric"
-          value={duressPin}
-          onChange={(e) => setDuressPin(e.target.value)}
-          placeholder="Optional Duress PIN (4-12 digits)"
-          aria-label="Duress PIN"
-          className="rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#10B981] focus:outline-none"
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs text-[var(--text-secondary)]">Auto-lock:</span>
-          {[0, 1, 5, 15, 30].map((mins) => (
-            <button
-              key={mins}
-              type="button"
-              onClick={() => setAppLockTimeoutMinutes(mins)}
-              className={`rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
-                appLockTimeoutMinutes === mins
-                  ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
-                  : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
-              }`}
-            >
-              {mins === 0 ? "Now" : `${mins}m`}
-            </button>
-          ))}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (pin.trim().length >= 4) {
+            void handleSavePin();
+          }
+        }}
+        className="space-y-4"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <input
+            type="password"
+            inputMode="numeric"
+            autoComplete="new-password"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            placeholder="Primary PIN (4-12 digits)"
+            aria-label="Primary App Lock PIN"
+            className="rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#10B981] focus:outline-none"
+          />
+          <input
+            type="password"
+            inputMode="numeric"
+            autoComplete="new-password"
+            value={duressPin}
+            onChange={(e) => setDuressPin(e.target.value)}
+            placeholder="Optional Duress PIN (4-12 digits)"
+            aria-label="Duress PIN"
+            className="rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] focus:border-[#10B981] focus:outline-none"
+          />
         </div>
 
-        <div className="flex items-center gap-2">
-          {appLockEnabled && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs text-[var(--text-secondary)]">Auto-lock:</span>
+            {[0, 1, 5, 15, 30].map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                onClick={() => setAppLockTimeoutMinutes(mins)}
+                className={`rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
+                  appLockTimeoutMinutes === mins
+                    ? "border-[#10B981] bg-[#10B981]/10 text-[#10B981]"
+                    : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
+                }`}
+              >
+                {mins === 0 ? "Now" : `${mins}m`}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {appLockEnabled && (
+              <button
+                type="button"
+                onClick={handleClearPin}
+                className="rounded-xl border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                Disable Lock
+              </button>
+            )}
             <button
-              type="button"
-              onClick={handleClearPin}
-              className="rounded-xl border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              type="submit"
+              disabled={pin.trim().length < 4}
+              className="rounded-xl bg-[#10B981] px-3.5 py-1.5 text-xs font-semibold text-[#04140E] hover:opacity-90 disabled:opacity-40"
             >
-              Disable Lock
+              Save PIN
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleSavePin()}
-            disabled={pin.trim().length < 4}
-            className="rounded-xl bg-[#10B981] px-3.5 py-1.5 text-xs font-semibold text-[#04140E] hover:opacity-90 disabled:opacity-40"
-          >
-            Save PIN
-          </button>
+          </div>
         </div>
-      </div>
+      </form>
 
       {lockActive && webAuthnAvailable && (
         <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] pt-3">

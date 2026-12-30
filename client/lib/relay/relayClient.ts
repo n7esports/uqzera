@@ -101,10 +101,14 @@ export class WebSocketRelayClient implements RelayClient {
   private cachedToken: { token: string; expiresAt: number } | null = null;
   private tokenPromise: Promise<string | null> | null = null;
   private serverChallenge: string | null = null;
+  private socketAuthenticated = false;
+  private readonly pendingSubscribeIds = new Map<string, { channelId: string; retried: boolean }>();
+  private readonly ackedSubscriptions = new Set<string>();
   private connectEpoch = 0;
   private readonly statusListeners = new Set<
     (_status: RelayStatus) => void
   >();
+  private readonly errorListeners = new Set<(_error: Error) => void>();
   private readonly subscriptions = new Map<string, Set<MessageHandler>>();
   private readonly inboundRoutes = new Map<string, string>();
   private readonly pendingRequests = new Map<
@@ -125,6 +129,21 @@ export class WebSocketRelayClient implements RelayClient {
     this.fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch.bind(globalThis) : null);
     this.status = this.url ? "disconnected" : "offline";
     if (this.url) void this.connect(this.url).catch(() => {});
+  }
+
+  onError(callback: (_error: Error) => void): () => void {
+    this.errorListeners.add(callback);
+    return () => this.errorListeners.delete(callback);
+  }
+
+  private emitError(error: Error): void {
+    for (const listener of this.errorListeners) {
+      try {
+        listener(error);
+      } catch {
+        // Ignore listener errors
+      }
+    }
   }
 
   setStaleDeviceHandler(
@@ -155,6 +174,9 @@ export class WebSocketRelayClient implements RelayClient {
       this.connectEpoch += 1;
       this.cachedToken = null;
       this.serverChallenge = null;
+      this.socketAuthenticated = false;
+      this.pendingSubscribeIds.clear();
+      this.ackedSubscriptions.clear();
       if (this.socket) {
         const previousSocket = this.socket;
         this.socket = null;
@@ -357,21 +379,30 @@ export class WebSocketRelayClient implements RelayClient {
         if (this.socket === socket) this.handleMessage(event.data);
       };
       socket.onerror = () => {
+        const err = new Error(
+          "Relay WebSocket connection failed or was blocked by browser/network.",
+        );
+        this.emitError(err);
         this.disconnect(socket);
-        this.rejectPendingRequests(new Error("Relay WebSocket connection failed."));
+        this.rejectPendingRequests(err);
         if (!opened) {
           this.connectionPromise = null;
           this.rejectConnection = null;
-          reject(new Error("Relay WebSocket connection failed."));
+          reject(err);
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
+        const reason = ev?.reason ? ` (${ev.reason})` : "";
+        const err = new Error(`Relay WebSocket closed${reason}.`);
+        if (ev?.code && ev.code !== 1000 && ev.code !== 1001) {
+          this.emitError(err);
+        }
         this.disconnect(socket);
-        this.rejectPendingRequests(new Error("Relay WebSocket closed."));
+        this.rejectPendingRequests(err);
         if (!opened) {
           this.connectionPromise = null;
           this.rejectConnection = null;
-          reject(new Error("Relay WebSocket closed before connecting."));
+          reject(new Error(`Relay WebSocket closed before connecting${reason}.`));
         }
       };
     });
@@ -384,6 +415,9 @@ export class WebSocketRelayClient implements RelayClient {
     this.socket = null;
     this.cachedToken = null;
     this.serverChallenge = null;
+    this.socketAuthenticated = false;
+    this.pendingSubscribeIds.clear();
+    this.ackedSubscriptions.clear();
     this.setStatus("disconnected");
     this.scheduleReconnect();
   }
@@ -469,6 +503,14 @@ export class WebSocketRelayClient implements RelayClient {
       parsed.nonce.length > 0
     ) {
       this.serverChallenge = parsed.nonce;
+      // Re-subscribe any channel not yet acknowledged on this socket using the fresh challenge
+      if (this.socket?.readyState === WebSocket.OPEN && this.signer) {
+        for (const channelId of this.subscriptions.keys()) {
+          if (!this.ackedSubscriptions.has(channelId)) {
+            this.sendSubscription(channelId);
+          }
+        }
+      }
       return;
     }
     if (
@@ -476,6 +518,18 @@ export class WebSocketRelayClient implements RelayClient {
       parsed.message === "Relay authentication failed"
     ) {
       this.cachedToken = null;
+      this.socketAuthenticated = false;
+      if (typeof parsed.id === "string") {
+        const subMeta = this.pendingSubscribeIds.get(parsed.id);
+        if (subMeta) {
+          this.pendingSubscribeIds.delete(parsed.id);
+          if (!subMeta.retried && this.socket?.readyState === WebSocket.OPEN) {
+            this.sendSubscription(subMeta.channelId, true);
+            return;
+          }
+        }
+      }
+      this.emitError(new Error("Relay authentication failed. Retrying with fresh token."));
     }
     if (parsed.type === "message" && isSignedEnvelope(parsed.packet)) {
       const route =
@@ -498,6 +552,16 @@ export class WebSocketRelayClient implements RelayClient {
     }
 
     if (typeof parsed.id === "string" && typeof parsed.status === "string") {
+      if (parsed.status === "ok") {
+        this.socketAuthenticated = true;
+        const subMeta = this.pendingSubscribeIds.get(parsed.id);
+        if (subMeta) {
+          this.pendingSubscribeIds.delete(parsed.id);
+          this.ackedSubscriptions.add(subMeta.channelId);
+        }
+      } else {
+        this.pendingSubscribeIds.delete(parsed.id);
+      }
       if (parsed.status === "error" && parsed.code === "STALE_DEVICE_REKEY_REQUIRED") {
         this.onStaleDeviceDetected?.({ endpoint: "WS /ws", code: "STALE_DEVICE_REKEY_REQUIRED" });
       }
@@ -668,7 +732,7 @@ export class WebSocketRelayClient implements RelayClient {
     }
   }
 
-  private sendSubscription(channelId: string): void {
+  private sendSubscription(channelId: string, retried = false): void {
     // Fail closed: never send an unsigned subscribe request.
     if (!this.signer) return;
     const id = crypto.randomUUID();
@@ -680,7 +744,8 @@ export class WebSocketRelayClient implements RelayClient {
         : `subscribe:${id}:${channelId}:${timestamp}`,
     );
     const maybeSig = this.signer.sign(canonical);
-    const cachedToken = this.getCachedAuthToken();
+    const needsToken = !this.socketAuthenticated;
+    const cachedToken = needsToken ? this.getCachedAuthToken() : null;
 
     const dispatchFrame = (sigBytes: Uint8Array, token: string | null) => {
       if (this.socket?.readyState !== WebSocket.OPEN) return;
@@ -692,22 +757,28 @@ export class WebSocketRelayClient implements RelayClient {
         signature: bytesToBase64(sigBytes),
         ...(challenge ? { challenge } : {}),
       };
-      if (token) payload.authToken = token;
+      if (token && !this.socketAuthenticated) payload.authToken = token;
+      this.pendingSubscribeIds.set(id, { channelId, retried });
       try {
         this.send(payload);
       } catch {
+        this.pendingSubscribeIds.delete(id);
         // Reconnect flow will re-subscribe once the socket opens again.
       }
     };
 
-    if (!isThenable(maybeSig) && (cachedToken || !this.tokenProvider)) {
+    if (!isThenable(maybeSig) && (!needsToken || cachedToken || !this.tokenProvider)) {
       dispatchFrame(maybeSig, cachedToken);
       return;
     }
 
     void Promise.all([
       Promise.resolve(maybeSig),
-      cachedToken ? Promise.resolve(cachedToken) : this.getAuthToken().catch(() => null),
+      !needsToken
+        ? Promise.resolve(null)
+        : cachedToken
+          ? Promise.resolve(cachedToken)
+          : this.getAuthToken().catch(() => null),
     ])
       .then(([sigBytes, token]) => {
         dispatchFrame(sigBytes, token);

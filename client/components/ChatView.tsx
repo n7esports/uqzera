@@ -130,6 +130,9 @@ export function ChatView({
   const setDraftText = useChatStore((state) => state.setDraftText);
   const setActiveChat = useChatStore((state) => state.setActiveChat);
   const showToast = useChatStore((state) => state.showToast);
+  const relayStatus = useChatStore((state) => state.relayStatus);
+  const transportError = useChatStore((state) => state.transportError);
+  const reconnectRelay = useChatStore((state) => state.reconnectRelay);
 
   const [content, setContent] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -480,6 +483,44 @@ export function ChatView({
             onBack?.();
           }}
         />
+
+        {/* Relay Connection Status Banner */}
+        {!sandbox && (relayStatus === "disconnected" || relayStatus === "error" || Boolean(transportError)) && (
+          <div
+            role="status"
+            data-testid="relay-connection-banner"
+            className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-[#F59E0B]/30 bg-[#080C14] px-4 py-2 text-xs text-[#F1F5F9]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]"
+                aria-hidden="true"
+              >
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <span className="truncate">
+                {transportError ||
+                  "Relay connection interrupted or blocked. Outbound messages are queued locally until reconnected."}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="relay-reconnect-btn"
+              onClick={() => reconnectRelay()}
+              className="shrink-0 rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 px-2.5 py-1 text-[11px] font-semibold text-[#10B981] transition-colors hover:bg-[#10B981]/20"
+            >
+              Reconnect
+            </button>
+          </div>
+        )}
 
         {/* Inline Thread Search Bar */}
         {searchOpen && (
