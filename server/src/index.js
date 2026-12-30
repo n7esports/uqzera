@@ -1072,20 +1072,6 @@ wss.on("connection", (socket, request) => {
   }
   ipSocketCounts.set(clientIp, currentIpSockets);
 
-  if (isIpTarpitted(clientIp)) {
-    securityLog("connection_rejected", { reason: "tarpitted" });
-    socket.close(1008, "Temporarily blocked");
-    return;
-  }
-
-  const currentIpSockets = (ipSocketCounts.get(clientIp) ?? 0) + 1;
-  if (currentIpSockets > MAX_WS_PER_IP) {
-    securityLog("connection_rejected", { reason: "ip_connection_limit" });
-    socket.close(1013, "Per-IP connection limit reached");
-    return;
-  }
-  ipSocketCounts.set(clientIp, currentIpSockets);
-
   // H1: hard cap on concurrent connections.
   liveConnections += 1;
   if (liveConnections > MAX_CONNECTIONS) {
