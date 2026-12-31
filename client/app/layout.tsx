@@ -27,6 +27,8 @@ const jetbrainsMono = localFont({
   display: "swap",
 });
 
+export const dynamic = "force-dynamic";
+
 export const metadataBase = new URL(process.env.NEXT_PUBLIC_SITE_URL || "https://uqzera.vercel.app");
 
 export const metadata: Metadata = {
