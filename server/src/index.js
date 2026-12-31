@@ -10,6 +10,7 @@ import {
 import { pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { createQueueStore, queueEntryBytes } from "./queueStore.js";
+import { createRelayAuthority, RelayProtocolError } from "./db/index.js";
 
 const PORT = Number(process.env.PORT) || 8080;
 const MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -83,6 +84,8 @@ const isMainModule =
 const QUEUE_STORE_PATH =
   process.env.UQZERA_QUEUE_PATH?.trim() ||
   (isMainModule ? "./data/offline-queue.json" : ":memory:");
+const AUTHORITY_STORAGE_PATH =
+  process.env.UQZERA_AUTHORITY_PATH?.trim() || null;
 
 const queues = new Map();
 const routeQueueStore = createQueueStore({
@@ -92,6 +95,17 @@ const routeQueueStore = createQueueStore({
   maxQueues: MAX_QUEUES,
   maxQueuedBytes: MAX_QUEUED_BYTES,
 });
+let relayAuthority = createRelayAuthority({
+  storagePath: AUTHORITY_STORAGE_PATH,
+  autoReady: !isMainModule && process.env.UQZERA_HOLD_STARTUP_GATE !== "true",
+  onCriticalIncident: (incident) => {
+    securityLog("critical_tombstone_incident", incident);
+  },
+});
+
+function setRelayAuthority(nextAuthority) {
+  relayAuthority = nextAuthority;
+}
 const subscribers = new Map();
 const relayRateLimits = new Map();
 const ipSocketCounts = new Map();
@@ -743,9 +757,85 @@ const RELAY_RATE_WINDOW_MS = parsePositiveInt(process.env.UQZERA_RELAY_RATE_WIND
 const RELAY_HTTP_RATE_LIMIT = parsePositiveInt(process.env.UQZERA_RELAY_HTTP_RATE_LIMIT) ?? RELAY_RATE_LIMIT;
 const RELAY_HTTP_RATE_WINDOW_MS = parsePositiveInt(process.env.UQZERA_RELAY_HTTP_RATE_WINDOW_MS) ?? RELAY_RATE_WINDOW_MS;
 
+async function readJsonBody(request, response) {
+  const declaredLength = Number(request.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
+    response.writeHead(413).end();
+    return null;
+  }
+
+  const chunks = [];
+  let byteLength = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    byteLength += buffer.length;
+    if (byteLength > MAX_FRAME_BYTES) {
+      response.writeHead(413).end();
+      return null;
+    }
+    chunks.push(buffer);
+  }
+
+  try {
+    return stripPrototypeKeys(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  } catch {
+    response.writeHead(400, { "content-type": "application/json" });
+    response.end(JSON.stringify({ status: "error", code: "INVALID_JSON", message: "Malformed JSON body" }));
+    return null;
+  }
+}
+
+function sendProtocolError(response, error) {
+  if (error instanceof RelayProtocolError) {
+    response.writeHead(error.statusCode, { "content-type": "application/json" });
+    response.end(JSON.stringify(error.toJSON()));
+    return;
+  }
+  response.writeHead(500, { "content-type": "application/json" });
+  response.end(
+    JSON.stringify({
+      status: "error",
+      code: "INTERNAL_ERROR",
+      message: error instanceof Error ? error.message : "Internal relay error",
+    }),
+  );
+}
+
+function extractDeviceHeaders(request) {
+  const rootHash = request.headers["x-uqzera-root-hash"];
+  const deviceId = request.headers["x-uqzera-device-id"];
+  const epochHeader = request.headers["x-uqzera-device-epoch"];
+  if (!rootHash && !deviceId) return null;
+  return {
+    rootHash: Array.isArray(rootHash) ? rootHash[0] : rootHash,
+    deviceId: Array.isArray(deviceId) ? deviceId[0] : deviceId,
+    claimedDeviceEpoch:
+      epochHeader !== undefined
+        ? Array.isArray(epochHeader)
+          ? epochHeader[0]
+          : epochHeader
+        : undefined,
+  };
+}
+
+const KNOWN_HTTP_ROUTES = new Set([
+  "POST /relay",
+  "GET /rekey/pending",
+  "GET /checkpoint/latest",
+  "POST /rekey/ack",
+  "POST /rekey/rotate",
+  "POST /identity/register",
+  "POST /identity/delete",
+  "POST /session/propose",
+  "POST /session/commit",
+  "POST /session/abort",
+]);
+
 const httpServer = createServer(async (request, response) => {
   const origin = request.headers.origin;
   const clientIp = clientAddress(request.socket, request);
+  const parsedUrl = new URL(request.url ?? "/", "http://relay.local");
+  const pathname = parsedUrl.pathname;
 
   // Security headers (M1) on every HTTP response.
   response.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
@@ -756,7 +846,13 @@ const httpServer = createServer(async (request, response) => {
   response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
   response.setHeader("Cache-Control", "no-store");
 
-  if (request.method === "GET" && (request.url === "/health" || request.url?.split("?")[0] === "/health")) {
+  if (request.method === "GET" && pathname === "/health") {
+    if (relayAuthority.tombstoneAuthority.getStatus() !== "READY") {
+      response
+        .writeHead(503, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ status: "error", code: "SERVICE_UNAVAILABLE" }));
+      return;
+    }
     response.writeHead(200, { "Content-Type": "application/json" }).end('{"status":"ok"}');
     return;
   }
@@ -767,8 +863,7 @@ const httpServer = createServer(async (request, response) => {
     return;
   }
 
-  // Per-IP rate limit on the relay POST endpoint (C4/H2), backed by the
-  // basic in-memory limiter: max 30 requests/minute/IP -> 429 Too Many Requests.
+  // Per-IP rate limit on the relay HTTP surface (C4/H2).
   const rate = checkIpRateLimit(`http:${clientIp}`);
   if (!rate.allowed) {
     securityLog("rate_limited", { clientIp, transport: "http" });
@@ -780,50 +875,167 @@ const httpServer = createServer(async (request, response) => {
     response.setHeader("Access-Control-Allow-Origin", origin);
     response.setHeader("Vary", "Origin");
   }
-  response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  response.setHeader("Access-Control-Allow-Headers", "content-type");
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  response.setHeader(
+    "Access-Control-Allow-Headers",
+    "content-type, x-uqzera-root-hash, x-uqzera-device-id, x-uqzera-device-epoch",
+  );
   if (request.method === "OPTIONS") {
     response.writeHead(204).end();
     return;
   }
-  if (request.method !== "POST" || request.url !== "/relay") {
+
+  const routeSignature = `${request.method} ${pathname}`;
+  if (!KNOWN_HTTP_ROUTES.has(routeSignature)) {
     response.writeHead(404).end();
     return;
   }
 
-  // H3: validate content-length before buffering the body.
-  const declaredLength = Number(request.headers["content-length"]);
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
-    response.writeHead(413).end();
+  // C-24 / T-36 Startup & Replication Fencing Gate (503 SERVICE_UNAVAILABLE).
+  try {
+    relayAuthority.tombstoneAuthority.assertReady();
+  } catch (error) {
+    sendProtocolError(response, error);
     return;
   }
 
-  const chunks = [];
-  let byteLength = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    byteLength += buffer.length;
-    if (byteLength > MAX_FRAME_BYTES) {
-      response.writeHead(413).end();
+  // T-32 Stale-Device 3-Endpoint Scoping Gate across all authenticated device requests.
+  const deviceCtx = extractDeviceHeaders(request);
+  if (deviceCtx) {
+    try {
+      await relayAuthority.tombstoneAuthority.assertDeviceAccess({
+        ...deviceCtx,
+        method: request.method,
+        pathname,
+      });
+    } catch (error) {
+      sendProtocolError(response, error);
       return;
     }
-    chunks.push(buffer);
   }
 
-  let parsed;
   try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    response.writeHead(400).end();
-    return;
+    if (routeSignature === "GET /rekey/pending") {
+      const rootHash = deviceCtx?.rootHash ?? parsedUrl.searchParams.get("rootHash");
+      const deviceId = deviceCtx?.deviceId ?? parsedUrl.searchParams.get("deviceId");
+      const claimedDeviceEpoch = deviceCtx?.claimedDeviceEpoch ?? parsedUrl.searchParams.get("deviceEpoch");
+      const packages = await relayAuthority.tombstoneAuthority.getPendingRekey({
+        rootHash,
+        deviceId,
+        claimedDeviceEpoch,
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "ok", packages }));
+      return;
+    }
+
+    if (routeSignature === "GET /checkpoint/latest") {
+      const checkpoint = await relayAuthority.tombstoneAuthority.getLatestCheckpoint(
+        deviceCtx ?? undefined,
+      );
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "ok", ...checkpoint }));
+      return;
+    }
+
+    const parsed = await readJsonBody(request, response);
+    if (parsed === null) return;
+
+    if (routeSignature === "POST /rekey/ack") {
+      const out = await relayAuthority.tombstoneAuthority.ackRekey({
+        rootHash: deviceCtx?.rootHash ?? parsed.rootHash,
+        deviceId: deviceCtx?.deviceId ?? parsed.deviceId,
+        claimedDeviceEpoch: deviceCtx?.claimedDeviceEpoch ?? parsed.deviceEpoch,
+        ackedEpoch: parsed.ackedEpoch,
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(out));
+      return;
+    }
+
+    if (routeSignature === "POST /rekey/rotate") {
+      const out = await relayAuthority.tombstoneAuthority.rotateEpochAndQueueRekey({
+        participatingRootHashes: parsed.participatingRootHashes,
+        targetRootHash: parsed.targetRootHash,
+        newEpoch: parsed.newEpoch,
+        packages: parsed.packages,
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "ok", ...out }));
+      return;
+    }
+
+    if (routeSignature === "POST /identity/register") {
+      const out = await relayAuthority.tombstoneAuthority.registerIdentity({
+        rootHash: parsed.rootHash,
+        activeEpoch: parsed.activeEpoch ?? 1,
+        devices: parsed.devices ?? [],
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "ok", ...out }));
+      return;
+    }
+
+    if (routeSignature === "POST /identity/delete") {
+      const out = await relayAuthority.tombstoneAuthority.deleteIdentity({
+        rootHash: parsed.rootHash,
+        expectedOriginalOperation: parsed.expectedOriginalOperation ?? null,
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          status: "ok",
+          rootHash: out.rootHash,
+          systemIdentifier: out.systemIdentifier.toString(),
+          tombstoneXid8: out.tombstoneXid8.toString(),
+          idempotentOriginalMatch: out.idempotentOriginalMatch,
+        }),
+      );
+      return;
+    }
+
+    if (routeSignature === "POST /session/propose") {
+      const out = await relayAuthority.casStore.proposeSession(parsed);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(out));
+      return;
+    }
+
+    if (routeSignature === "POST /session/commit") {
+      const out = await relayAuthority.casStore.commitSession(parsed);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(out));
+      return;
+    }
+
+    if (routeSignature === "POST /session/abort") {
+      const out = await relayAuthority.casStore.abortSession(parsed);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(out));
+      return;
+    }
+
+    // routeSignature === "POST /relay"
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.type === "publish" &&
+      (parsed.senderRootHash || parsed.recipientRootHash)
+    ) {
+      const roots = [parsed.senderRootHash, parsed.recipientRootHash].filter(Boolean);
+      await relayAuthority.tombstoneAuthority.withSharedIdentityLocks(roots, async () => true);
+    }
+
+    let result;
+    processRelayRequest(parsed, (value) => {
+      result = value;
+    });
+    const statusCode = result?.status === "ok" ? 200 : 400;
+    response.writeHead(statusCode, { "content-type": "application/json" });
+    response.end(JSON.stringify(result));
+  } catch (error) {
+    sendProtocolError(response, error);
   }
-  let result;
-  processRelayRequest(parsed, (value) => {
-    result = value;
-  });
-  const statusCode = result?.status === "ok" ? 200 : 400;
-  response.writeHead(statusCode, { "content-type": "application/json" });
-  response.end(JSON.stringify(result));
 });
 
 const wss = new WebSocketServer({
@@ -831,8 +1043,16 @@ const wss = new WebSocketServer({
   maxPayload: MAX_FRAME_BYTES,
   verifyClient: ({ origin }, done) => {
     const allowed = isAllowedOrigin(origin);
-    if (!allowed) securityLog("ws_origin_rejected", { origin: origin ?? null });
-    done(allowed, allowed ? 200 : 403);
+    if (!allowed) {
+      securityLog("ws_origin_rejected", { origin: origin ?? null });
+      done(false, 403);
+      return;
+    }
+    if (relayAuthority.tombstoneAuthority.getStatus() !== "READY") {
+      done(false, 503);
+      return;
+    }
+    done(true, 200);
   },
 });
 wss.on("connection", (socket, request) => {
@@ -904,9 +1124,18 @@ wss.on("connection", (socket, request) => {
     return true;
   };
 
-  socket.on("message", (message) => {
+  socket.on("message", async (message) => {
     if (isIpTarpitted(clientIp)) {
       socket.close(1008, "Temporarily blocked");
+      return;
+    }
+    if (relayAuthority.tombstoneAuthority.getStatus() !== "READY") {
+      send(socket, {
+        status: "error",
+        code: "SERVICE_UNAVAILABLE",
+        message: "Relay tombstone authority is unavailable",
+      });
+      socket.close(1013, "Service unavailable");
       return;
     }
     if (!checkIpRateLimit(`ws:${clientIp}`, WS_IP_RATE_LIMIT).allowed) {
@@ -927,6 +1156,44 @@ wss.on("connection", (socket, request) => {
       recordAuthFailure(clientIp);
       send(socket, { status: "error", message: "Invalid request format" });
       return;
+    }
+
+    if (parsed && typeof parsed === "object" && parsed.deviceAuth) {
+      try {
+        await relayAuthority.tombstoneAuthority.assertDeviceAccess({
+          rootHash: parsed.deviceAuth.rootHash,
+          deviceId: parsed.deviceAuth.deviceId,
+          claimedDeviceEpoch: parsed.deviceAuth.deviceEpoch,
+          method: "WS",
+          pathname: "/ws",
+        });
+      } catch (error) {
+        if (error instanceof RelayProtocolError) {
+          send(socket, { ...error.toJSON(), ...(parsed.id ? { id: parsed.id } : {}) });
+          return;
+        }
+        send(socket, { status: "error", message: "Device verification failed" });
+        return;
+      }
+    }
+
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.type === "publish" &&
+      (parsed.senderRootHash || parsed.recipientRootHash)
+    ) {
+      try {
+        const roots = [parsed.senderRootHash, parsed.recipientRootHash].filter(Boolean);
+        await relayAuthority.tombstoneAuthority.withSharedIdentityLocks(roots, async () => true);
+      } catch (error) {
+        if (error instanceof RelayProtocolError) {
+          send(socket, { ...error.toJSON(), ...(parsed.id ? { id: parsed.id } : {}) });
+          return;
+        }
+        send(socket, { status: "error", message: "Identity lock verification failed" });
+        return;
+      }
     }
 
     const pubKeyForLimit =
@@ -1022,6 +1289,9 @@ export {
   recordAuthFailure,
   resetSecurityState,
   clientAddress,
+  httpServer,
+  relayAuthority,
+  setRelayAuthority,
 };
 
 // Only bind the port when executed directly (node src/index.js), not when
@@ -1029,6 +1299,9 @@ export {
 if (isMainModule) {
   try {
     assertProductionStartupConfig(process.env);
+    if (process.env.UQZERA_HOLD_STARTUP_GATE !== "true") {
+      await relayAuthority.tombstoneAuthority.initialize();
+    }
   } catch (error) {
     securityLog("startup_rejected", {
       reason: error instanceof Error ? error.message : String(error),
@@ -1041,6 +1314,7 @@ if (isMainModule) {
       maxConnections: MAX_CONNECTIONS,
       rateLimit: `${RELAY_RATE_LIMIT}/${RELAY_RATE_WINDOW_MS}ms`,
       auth: RELAY_TOKEN ? "token" : "anonymous",
+      authorityStatus: relayAuthority.tombstoneAuthority.getStatus(),
     });
   });
 }

@@ -6,10 +6,8 @@
 //  - Navigations and the manifest are network-first with a clean offline fallback.
 //  - Other assets use stale-while-revalidate. Nothing stores message content.
 
-const SHELL_CACHE = 'UQZERA-shell-v3';
-const SHELL_ASSETS = ['/', '/manifest.json', '/favicon.svg'];
-// F-42: strict TTL for the offline navigation fallback (1 hour).
-const SHELL_TTL_MS = 60 * 60 * 1000;
+const SHELL_CACHE = 'UQZERA-shell-v4';
+const SHELL_ASSETS = ['/favicon.svg'];
 
 function offlineShell() {
   return new Response(
@@ -34,13 +32,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then(async (cache) => {
-        await cache.addAll(SHELL_ASSETS);
-        await cache.put('/__shell_cached_at', new Response(String(Date.now())));
-      })
+      .then((cache) => cache.addAll(SHELL_ASSETS))
       .catch(() => {
-        // A failed shell warm-up must not block installation; the fetch
-        // handler will populate the cache lazily on first visit.
+        // A failed shell warm-up must not block installation.
       })
   );
   self.skipWaiting();
@@ -86,64 +80,17 @@ self.addEventListener('fetch', (event) => {
 
   const bypassCache =
     url.pathname.startsWith('/api/') ||
+    url.pathname === '/manifest.json' ||
     request.headers.get('accept')?.includes('text/event-stream');
   if (bypassCache) {
     return;
   }
 
-  // Navigations and manifest: network-first with clean offline fallback.
-  // Never resolve event.respondWith() with Response.error().
-  if (request.mode === 'navigate' || url.pathname === '/manifest.json') {
-    const isManifest = url.pathname === '/manifest.json';
-    const key = isManifest ? '/manifest.json' : '/';
+  // HTML navigations: strictly network-only so cached HTML with stale CSP
+  // nonces is never served. Return a clean offline fallback if unreachable.
+  if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
-          const mustNotStore =
-            !response.ok ||
-            response.type === 'opaqueredirect' ||
-            cacheControl.includes('no-store') ||
-            cacheControl.includes('no-cache') ||
-            cacheControl.includes('private');
-          if (!mustNotStore) {
-            const copy = response.clone();
-            void caches.open(SHELL_CACHE).then((cache) =>
-              cache.put(key, copy).then(() =>
-                isManifest
-                  ? undefined
-                  : cache.put('/__shell_cached_at', new Response(String(Date.now())))
-              )
-            );
-          }
-          return response;
-        })
-        .catch(async () => {
-          try {
-            const cache = await caches.open(SHELL_CACHE);
-            const cached = await cache.match(key);
-            if (!cached) {
-              return isManifest
-                ? new Response('{}', {
-                    status: 503,
-                    headers: { 'Content-Type': 'application/manifest+json' },
-                  })
-                : offlineShell();
-            }
-            if (isManifest) return cached;
-            const stamp = await cache.match('/__shell_cached_at');
-            const cachedAt = stamp ? Number(await stamp.text()) : 0;
-            // Expired shells are dropped instead of served as stale HTML.
-            if (!cachedAt || Date.now() - cachedAt > SHELL_TTL_MS) {
-              void cache.delete('/');
-              void cache.delete('/__shell_cached_at');
-              return offlineShell();
-            }
-            return cached;
-          } catch {
-            return offlineShell();
-          }
-        })
+      fetch(request).catch(() => offlineShell())
     );
     return;
   }

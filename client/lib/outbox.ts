@@ -109,6 +109,20 @@ export class EncryptedOutbox {
     });
   }
 
+  flushNow(): Promise<void> {
+    return this.serialize(async () => {
+      if (!this.started) return;
+      await this.load();
+      const now = Date.now();
+      for (const item of this.items) {
+        if (item.nextAttemptAt > now) {
+          item.nextAttemptAt = now;
+        }
+      }
+      await this.drain();
+    });
+  }
+
   acknowledge(messageId: string, signerEncryptionPubKey: string): Promise<void> {
     return this.serialize(async () => {
       await this.load();

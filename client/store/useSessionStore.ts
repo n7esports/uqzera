@@ -1,7 +1,19 @@
 "use client";
 
 import { create } from "zustand";
-import { initCrypto } from "../lib/crypto";
+import { initCrypto, zeroMemory } from "../lib/crypto";
+import {
+  activateSessionInResetNamespace,
+  createResetNamespaceState,
+  validateAndAdvanceResetCounter,
+  type SessionResetNamespaceState,
+} from "../lib/protocol";
+import {
+  createSessionElectionCoordinator,
+  type ElectionPeerCoordinatorOptions,
+  type ElectionState,
+  type StoredElectionRecord,
+} from "../lib/sessionElection";
 import { registerMemoryKeyCleanup, useVaultStore } from "./useVaultStore";
 
 interface SessionState {
@@ -19,6 +31,28 @@ interface SessionState {
   sessionSigningPubKey: Uint8Array | null;
   sessionId: string;
   sessionExpires: number;
+
+  // Phase 3 C-28 election snapshots & C-19 per-peer resetCounter namespaces
+  electionSnapshots: Record<string, StoredElectionRecord>;
+  peerResetNamespaces: Record<string, SessionResetNamespaceState>;
+  recordElectionSnapshot: (_record: StoredElectionRecord) => void;
+  getElectionStateForPeer: (_peerHex: string, _generation: bigint) => ElectionState;
+  createPeerElectionCoordinator: (
+    _options: ElectionPeerCoordinatorOptions,
+  ) => ReturnType<typeof createSessionElectionCoordinator>;
+  activatePeerSessionGeneration: (_params: {
+    peerHex: string;
+    sessionGeneration: bigint;
+    sessionId: string;
+  }) => SessionResetNamespaceState;
+  validatePeerResetCounter: (_params: {
+    peerHex: string;
+    sessionGeneration: bigint;
+    sessionId: string;
+    resetCounter: number;
+    isInitialSessionFrame?: boolean;
+  }) => SessionResetNamespaceState;
+
   hydrateFromVault: () => void;
   initializeSessionKeys: () => Promise<void>;
   rotateSessionKeys: () => Promise<void>;
@@ -39,8 +73,8 @@ function generateSessionId(): string {
 }
 
 function clearPrivateKeys(state: Pick<SessionState, "sessionEncryptionKey" | "sessionSigningKey">): void {
-  state.sessionEncryptionKey?.fill(0);
-  state.sessionSigningKey?.fill(0);
+  zeroMemory(state.sessionEncryptionKey);
+  zeroMemory(state.sessionSigningKey);
 }
 
 async function generateLibsodiumKeypairs() {
@@ -78,6 +112,93 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   sessionId: "",
   sessionExpires: 0,
 
+  electionSnapshots: {},
+  peerResetNamespaces: {},
+
+  recordElectionSnapshot: (record) => {
+    set((state) => ({
+      electionSnapshots: {
+        ...state.electionSnapshots,
+        [record.key]: record,
+      },
+    }));
+  },
+
+  getElectionStateForPeer: (peerHex, generation) => {
+    const rec = get().electionSnapshots[`${peerHex}:${generation.toString()}`];
+    return rec?.electionState ?? "UNDECIDED";
+  },
+
+  createPeerElectionCoordinator: (options) => {
+    const coordinator = createSessionElectionCoordinator(options);
+    return {
+      ...coordinator,
+      reconcileFromRelayCas: async (...args) => {
+        const rec = await coordinator.reconcileFromRelayCas(...args);
+        get().recordElectionSnapshot(rec);
+        return rec;
+      },
+      initiateProposal: async (...args) => {
+        const res = await coordinator.initiateProposal(...args);
+        get().recordElectionSnapshot(res.record);
+        return res;
+      },
+      handleIncomingProposal: async (...args) => {
+        const res = await coordinator.handleIncomingProposal(...args);
+        get().recordElectionSnapshot(res.record);
+        return res;
+      },
+      handleIncomingCommit: async (...args) => {
+        const res = await coordinator.handleIncomingCommit(...args);
+        get().recordElectionSnapshot(res.record);
+        return res;
+      },
+      resumeAfterReconnect: async (...args) => {
+        const res = await coordinator.resumeAfterReconnect(...args);
+        get().recordElectionSnapshot(res.record);
+        return res;
+      },
+    };
+  },
+
+  activatePeerSessionGeneration: ({ peerHex, sessionGeneration, sessionId }) => {
+    const current = get().peerResetNamespaces[peerHex] ?? createResetNamespaceState();
+    const updated = activateSessionInResetNamespace(current, {
+      sessionGeneration,
+      sessionId,
+    });
+    set((state) => ({
+      peerResetNamespaces: {
+        ...state.peerResetNamespaces,
+        [peerHex]: updated,
+      },
+    }));
+    return updated;
+  },
+
+  validatePeerResetCounter: ({
+    peerHex,
+    sessionGeneration,
+    sessionId,
+    resetCounter,
+    isInitialSessionFrame,
+  }) => {
+    const current = get().peerResetNamespaces[peerHex] ?? createResetNamespaceState();
+    const updated = validateAndAdvanceResetCounter(current, {
+      sessionGeneration,
+      sessionId,
+      resetCounter,
+      isInitialSessionFrame,
+    });
+    set((state) => ({
+      peerResetNamespaces: {
+        ...state.peerResetNamespaces,
+        [peerHex]: updated,
+      },
+    }));
+    return updated;
+  },
+
   hydrateFromVault: () => {
     if (typeof window === "undefined") return;
     const { identity } = useVaultStore.getState();
@@ -104,6 +225,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       sessionSigningPubKey: null,
       sessionId: "",
       sessionExpires: 0,
+      electionSnapshots: {},
+      peerResetNamespaces: {},
     });
   },
 
@@ -125,8 +248,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     const generation = sessionCleanupGeneration;
     const keys = await generateLibsodiumKeypairs();
     if (generation !== sessionCleanupGeneration) {
-      keys.enc.fill(0);
-      keys.sig.fill(0);
+      zeroMemory(keys.enc);
+      zeroMemory(keys.sig);
       return;
     }
     clearPrivateKeys(get());
@@ -185,5 +308,7 @@ registerMemoryKeyCleanup(() => {
     sessionSigningPubKey: null,
     sessionId: "",
     sessionExpires: 0,
+    electionSnapshots: {},
+    peerResetNamespaces: {},
   });
 });

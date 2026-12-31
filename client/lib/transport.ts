@@ -68,6 +68,7 @@ export class TransportManager {
   private relayStatus: RelayConnectionStatus = "offline";
   private unsubscribeMessages: (() => void) | null = null;
   private unsubscribeStatus: (() => void) | null = null;
+  private unsubscribeErrors: (() => void) | null = null;
   private readonly seenMessageIds = new Set<string>();
   private ignoredReceiptCount = 0;
   private stopped = true;
@@ -112,6 +113,7 @@ export class TransportManager {
     this.stopped = false;
     this.unsubscribeMessages?.();
     this.unsubscribeStatus?.();
+    this.unsubscribeErrors?.();
     this.unsubscribeMessages = this.client.subscribe(
       recipientPubKey,
       (sealed) => {
@@ -130,6 +132,13 @@ export class TransportManager {
       this.relayStatus = status;
       this.setConnectionStatus(status);
     });
+    if (this.client instanceof WebSocketRelayClient) {
+      this.unsubscribeErrors = this.client.onError((error) => {
+        this.callbacks?.onError(error);
+      });
+    } else {
+      this.unsubscribeErrors = null;
+    }
 
     if (this.activeRelayUrl) {
       void this.client.connect(this.activeRelayUrl).catch((error: unknown) => {
@@ -151,8 +160,10 @@ export class TransportManager {
     this.stopped = true;
     this.unsubscribeMessages?.();
     this.unsubscribeStatus?.();
+    this.unsubscribeErrors?.();
     this.unsubscribeMessages = null;
     this.unsubscribeStatus = null;
+    this.unsubscribeErrors = null;
     this.recipientPubKey = null;
     this.callbacks = null;
     this.relayStatus = "offline";

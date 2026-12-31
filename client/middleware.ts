@@ -145,7 +145,10 @@ function applyBaseSecurityHeaders(
 
 const RELAY_ORIGIN_COOKIE = "uqzera_relay_origin";
 
-function parseValidatedRelayOrigin(rawValue: string | undefined): string[] {
+function parseValidatedRelayOrigin(
+  rawValue: string | undefined,
+  options: { allowPath?: boolean } = {},
+): string[] {
   if (!rawValue) return [];
   let candidate = rawValue;
   try {
@@ -169,7 +172,7 @@ function parseValidatedRelayOrigin(rawValue: string | undefined): string[] {
   if (parsed.username || parsed.password) {
     return [];
   }
-  if (parsed.pathname !== "" && parsed.pathname !== "/") {
+  if (!options.allowPath && parsed.pathname !== "" && parsed.pathname !== "/") {
     return [];
   }
   if (parsed.search || parsed.hash) {
@@ -240,6 +243,7 @@ export async function middleware(request: NextRequest) {
   ]);
   for (const origin of parseValidatedRelayOrigin(
     process.env.NEXT_PUBLIC_RELAY_URL?.trim(),
+    { allowPath: true },
   )) {
     relayConnectOriginSet.add(origin);
   }
@@ -273,6 +277,9 @@ export async function middleware(request: NextRequest) {
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
+  if (cspDirectives) {
+    requestHeaders.set("Content-Security-Policy", cspDirectives);
+  }
   const response = NextResponse.next({
     request: { headers: requestHeaders },
   });

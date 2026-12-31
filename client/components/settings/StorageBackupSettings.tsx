@@ -267,6 +267,8 @@ export default function StorageBackupSettings() {
 
   return (
     <div className="space-y-5">
+      <RecoveryKitVerificationCard />
+
       {/* Local Storage Meter */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -342,54 +344,72 @@ export default function StorageBackupSettings() {
           </p>
         </div>
 
-        <div>
-          <label
-            htmlFor="backup-passphrase"
-            className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]"
-          >
-            Optional Export / Import Passphrase
-          </label>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!backupBusy) void handleExportBackup();
+          }}
+          className="space-y-4"
+        >
           <input
-            id="backup-passphrase"
-            type="password"
-            value={backupPassphrase}
-            onChange={(e) => setBackupPassphrase(e.target.value)}
-            placeholder="Optional passphrase (.uqz.enc)"
-            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent)]"
+            type="text"
+            name="username"
+            autoComplete="username"
+            value="uqzera-vault"
+            readOnly
+            tabIndex={-1}
+            className="sr-only"
+            aria-hidden="true"
           />
-        </div>
+          <div>
+            <label
+              htmlFor="backup-passphrase"
+              className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]"
+            >
+              Optional Export / Import Passphrase
+            </label>
+            <input
+              id="backup-passphrase"
+              type="password"
+              autoComplete="new-password"
+              value={backupPassphrase}
+              onChange={(e) => setBackupPassphrase(e.target.value)}
+              placeholder="Optional passphrase (.uqz.enc)"
+              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent)]"
+            />
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            data-testid="export-portable-backup"
-            disabled={backupBusy}
-            onClick={() => void handleExportBackup()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            {backupPassphrase.trim().length > 0 ? "Export .uqz.enc" : "Export .uqz.json"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="submit"
+              data-testid="export-portable-backup"
+              disabled={backupBusy}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--on-accent)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              {backupPassphrase.trim().length > 0 ? "Export .uqz.enc" : "Export .uqz.json"}
+            </button>
 
-          <button
-            type="button"
-            data-testid="import-portable-backup"
-            disabled={backupBusy}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)] disabled:opacity-50"
-          >
-            <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Restore from .uqz.json
-          </button>
+            <button
+              type="button"
+              data-testid="import-portable-backup"
+              disabled={backupBusy}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)] disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              Restore from .uqz.json
+            </button>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.uqz.json,application/json"
-            onChange={(e) => void handleImportFile(e)}
-            className="hidden"
-          />
-        </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.uqz.json,application/json"
+              onChange={(e) => void handleImportFile(e)}
+              className="hidden"
+            />
+          </div>
+        </form>
 
         {backupStatus && (
           <p className="text-xs font-medium text-[var(--accent)]">{backupStatus}</p>
@@ -499,10 +519,13 @@ export default function StorageBackupSettings() {
 }
 
 function PersistentStorageAndWipeCard() {
+  const recoveryState = useVaultStore((s) => s.recoveryState);
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [encPassphrase, setEncPassphrase] = useState("");
   const [encStatus, setEncStatus] = useState<string | null>(null);
   const [wipeStatus, setWipeStatus] = useState<string | null>(null);
+
+  const wipeBlockedByRecovery = recoveryState === "RECOVERY_CRITICAL_KIT_MISSING";
 
   useEffect(() => {
     if (typeof navigator !== "undefined" && navigator.storage?.persisted) {
@@ -546,6 +569,12 @@ function PersistentStorageAndWipeCard() {
   };
 
   const handlePanicWipe = async () => {
+    if (wipeBlockedByRecovery) {
+      setWipeStatus(
+        "Blocked: finalize your Recovery Kit read-back verification above before executing destructive wipes.",
+      );
+      return;
+    }
     setWipeStatus("Wiping local workspace...");
     try {
       await useVaultStore.getState().resetLocalIdentity();
@@ -561,8 +590,10 @@ function PersistentStorageAndWipeCard() {
         window.localStorage.clear();
       }
       setWipeStatus("Local storage, keys, service workers, and caches wiped cleanly.");
-    } catch {
-      setWipeStatus("Wipe completed with partial browser restrictions.");
+    } catch (err) {
+      setWipeStatus(
+        err instanceof Error ? err.message : "Wipe completed with partial browser restrictions.",
+      );
     }
   };
 
@@ -603,9 +634,26 @@ function PersistentStorageAndWipeCard() {
         <p className="text-xs text-[var(--text-secondary)]">
           Encrypts your local chats and notes with PBKDF2-SHA256 + AES-GCM-256 before downloading.
         </p>
-        <div className="flex flex-wrap gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (encPassphrase.length >= 6) void handleExportEncrypted();
+          }}
+          className="flex flex-wrap gap-2"
+        >
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value="uqzera-vault"
+            readOnly
+            tabIndex={-1}
+            className="sr-only"
+            aria-hidden="true"
+          />
           <input
             type="password"
+            autoComplete="new-password"
             value={encPassphrase}
             onChange={(e) => setEncPassphrase(e.target.value)}
             placeholder="Backup passphrase (min 6 chars)"
@@ -613,14 +661,13 @@ function PersistentStorageAndWipeCard() {
             className="flex-1 min-w-[200px] rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           />
           <button
-            type="button"
-            onClick={() => void handleExportEncrypted()}
+            type="submit"
             disabled={encPassphrase.length < 6}
             className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
           >
             Export .uqz.enc
           </button>
-        </div>
+        </form>
         {encStatus && <p className="text-xs text-[var(--accent)]">{encStatus}</p>}
       </div>
 
@@ -631,18 +678,260 @@ function PersistentStorageAndWipeCard() {
             Panic Wipe Local Device Data
           </p>
           <p className="text-xs text-[var(--text-secondary)]">
-            Hold for 1.2 seconds to erase IndexedDB, local keys, caches, and localStorage. Releasing early cancels safely.
+            {wipeBlockedByRecovery
+              ? "Blocked while RECOVERY_CRITICAL_KIT_MISSING is active. Confirm your Recovery Kit read-back first."
+              : "Hold for 1.2 seconds to erase IndexedDB, local keys, caches, and localStorage. Releasing early cancels safely."}
           </p>
         </div>
-        <PressHoldButton
-          label="Hold 1.2s to Wipe"
-          holdingLabel="Keep holding to wipe..."
-          durationMs={1200}
-          onConfirm={() => void handlePanicWipe()}
-          testId="panic-wipe-hold-btn"
-        />
+        {wipeBlockedByRecovery ? (
+          <button
+            type="button"
+            data-testid="panic-wipe-blocked-btn"
+            disabled
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] opacity-50 cursor-not-allowed"
+          >
+            Wipe Blocked Until Kit Verified
+          </button>
+        ) : (
+          <PressHoldButton
+            label="Hold 1.2s to Wipe"
+            holdingLabel="Keep holding to wipe..."
+            durationMs={1200}
+            onConfirm={() => void handlePanicWipe()}
+            testId="panic-wipe-hold-btn"
+          />
+        )}
       </div>
       {wipeStatus && <p className="text-xs text-[var(--text-secondary)]">{wipeStatus}</p>}
     </section>
   );
 }
+
+function RecoveryKitVerificationCard() {
+  const recoveryState = useVaultStore((s) => s.recoveryState);
+  const provisionalKit = useVaultStore((s) => s.provisionalRecoveryKit);
+  const finalizedKitId = useVaultStore((s) => s.finalizedRecoveryKitId);
+  const prepareVaultRecoveryKit = useVaultStore((s) => s.prepareVaultRecoveryKit);
+  const finalizeVaultRecoveryKit = useVaultStore((s) => s.finalizeVaultRecoveryKit);
+
+  const [busy, setBusy] = useState(false);
+  const [scanCodeInput, setScanCodeInput] = useState("");
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const readBackFileRef = useRef<HTMLInputElement | null>(null);
+
+  const handlePrepareAndDownload = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const prepared = await prepareVaultRecoveryKit();
+      const copy = new Uint8Array(prepared.uqzeraKeyFileBytes.byteLength);
+      copy.set(prepared.uqzeraKeyFileBytes);
+      const blob = new Blob([copy.buffer], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `uqzera-recovery-${prepared.kitId}.uqzera-key`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusMsg(
+        "Provisional Recovery Kit staged. Re-upload the .uqzera-key file or enter the 28-character recovery code below to verify and finalize.",
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not generate Recovery Kit.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyKeyFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await finalizeVaultRecoveryKit({
+        uqzeraKeyFileBytes: new Uint8Array(buf),
+      });
+      setScanCodeInput("");
+      setStatusMsg(
+        `Recovery Kit ${res.finalizedKitId} verified via full .uqzera-key file read-back (AEAD tag + canonical CBOR + slot unwrap).`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Recovery Kit .uqzera-key read-back verification failed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyCrockfordCode = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await finalizeVaultRecoveryKit({
+        crockfordCode: scanCodeInput.trim(),
+      });
+      setScanCodeInput("");
+      setStatusMsg(
+        `Recovery Kit ${res.finalizedKitId} verified via Crockford Base32 + CRC-10/ATM scan-back and slot unwrap.`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Recovery code failed CRC-10/ATM or slot unwrap verification.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      data-testid="recovery-kit-card"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-card)] space-y-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="mt-0.5 h-4 w-4 shrink-0 text-[#10B981]"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="15" r="4" />
+            <path d="M10.85 12.15L19 4" />
+            <path d="M18 5l2 2" />
+            <path d="M15 8l2 2" />
+          </svg>
+          <div>
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Vault Recovery Kit (.uqzera-key &amp; Crockford Code)
+            </h3>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Generates an authenticated rk-v1 recovery slot and requires full export read-back
+              verification before confirming the kit.
+            </p>
+          </div>
+        </div>
+
+        <span
+          data-testid="recovery-kit-status-badge"
+          className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
+            recoveryState === "RECOVERY_CRITICAL_KIT_MISSING"
+              ? "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]"
+              : finalizedKitId
+                ? "border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]"
+                : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
+          }`}
+        >
+          {recoveryState === "RECOVERY_CRITICAL_KIT_MISSING"
+            ? "RECOVERY_CRITICAL_KIT_MISSING"
+            : finalizedKitId
+              ? `Confirmed (${finalizedKitId})`
+              : "Not Exported"}
+        </span>
+      </div>
+
+      {provisionalKit && (
+        <div
+          data-testid="provisional-recovery-code-box"
+          className="rounded-xl border border-[#10B981]/30 bg-[#080C14] p-3.5 space-y-1.5"
+        >
+          <p className="text-[11px] font-medium text-[#9CA3AF]">
+            28-Character Crockford Base32 + CRC-10/ATM Recovery Code (save offline):
+          </p>
+          <p
+            data-testid="provisional-crockford-code"
+            className="select-all font-mono text-xs font-semibold tracking-wider text-[#10B981]"
+          >
+            {provisionalKit.crockfordCode}
+          </p>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          data-testid="btn-prepare-recovery-kit"
+          disabled={busy}
+          onClick={() => void handlePrepareAndDownload()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-semibold text-[#04140E] transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          {provisionalKit ? "Regenerate .uqzera-key Kit" : "Prepare & Export .uqzera-key"}
+        </button>
+
+        <button
+          type="button"
+          data-testid="btn-verify-uqzera-key-file"
+          disabled={busy}
+          onClick={() => readBackFileRef.current?.click()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover)] disabled:opacity-50"
+        >
+          Verify .uqzera-key File Read-Back
+        </button>
+
+        <input
+          ref={readBackFileRef}
+          data-testid="input-uqzera-key-file"
+          type="file"
+          accept=".uqzera-key,application/octet-stream"
+          onChange={(e) => void handleVerifyKeyFile(e)}
+          className="hidden"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">
+        <input
+          type="text"
+          data-testid="input-verify-crockford-code"
+          value={scanCodeInput}
+          onChange={(e) => setScanCodeInput(e.target.value)}
+          placeholder="Enter 28-char Crockford code (XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX)"
+          aria-label="Verify Crockford recovery code"
+          className="flex-1 min-w-[230px] rounded-xl border border-[var(--border-strong)] bg-[var(--canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[#10B981] focus:outline-none"
+        />
+        <button
+          type="button"
+          data-testid="btn-verify-crockford-code"
+          disabled={busy || scanCodeInput.trim().length < 28}
+          onClick={() => void handleVerifyCrockfordCode()}
+          className="rounded-xl border border-[#10B981]/40 bg-[#10B981]/12 px-3.5 py-2 text-xs font-semibold text-[#10B981] transition-colors hover:bg-[#10B981]/20 disabled:opacity-40"
+        >
+          Verify Code Scan-Back
+        </button>
+      </div>
+
+      {statusMsg && (
+        <p data-testid="recovery-kit-status-msg" className="text-xs font-medium text-[#10B981]">
+          {statusMsg}
+        </p>
+      )}
+      {errorMsg && (
+        <p
+          role="alert"
+          data-testid="recovery-kit-error-msg"
+          className="text-xs font-medium text-[var(--danger)]"
+        >
+          {errorMsg}
+        </p>
+      )}
+    </section>
+  );
+}
+

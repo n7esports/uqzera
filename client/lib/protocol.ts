@@ -1,5 +1,14 @@
 import {
+  compareBytesLexicographic,
+  concatBytes,
+  encodeDeterministicCbor,
+  lengthPrefixU16,
+  toNativeBytes,
+} from "./cbor";
+import {
   initCrypto,
+  signMessage,
+  verifySignature,
   zeroMemory,
   type IdentityKeys,
 } from "./crypto";
@@ -184,6 +193,9 @@ export interface DoubleRatchetSession extends RatchetSession {
   dhRecvPublicKey: Uint8Array | null;
   prevSendChainLength: number;
   drSkippedKeys: Map<string, Uint8Array>;
+  sessionId?: string;
+  sessionGeneration?: bigint;
+  lastResetCounter?: number;
 }
 
 export interface DoubleRatchetHeader {
@@ -1420,6 +1432,59 @@ function buildDoubleRatchetSignatureBytes(
   );
 }
 
+export class AllZeroDhError extends Error {
+  readonly code = "ALL_ZERO_DH_OUTPUT";
+  constructor(message = "X25519 Diffie-Hellman output is all-zero (low-order public key rejected).") {
+    super(message);
+    this.name = "AllZeroDhError";
+  }
+}
+
+export function assertNonZeroSharedSecret(secret: Uint8Array): void {
+  if (secret.byteLength !== 32) {
+    throw new Error("X25519 shared secret must be 32 bytes.");
+  }
+  let acc = 0;
+  for (let i = 0; i < 32; i += 1) {
+    acc |= secret[i];
+  }
+  if (acc === 0) {
+    throw new AllZeroDhError();
+  }
+}
+
+export function computeValidatedX25519(
+  sodium: Awaited<ReturnType<typeof initCrypto>>,
+  privateKey: Uint8Array,
+  publicKey: Uint8Array,
+): Uint8Array {
+  if (privateKey.byteLength !== 32 || publicKey.byteLength !== 32) {
+    throw new Error("X25519 keys must be 32 bytes.");
+  }
+  let pubOr = 0;
+  for (let i = 0; i < 32; i += 1) {
+    pubOr |= publicKey[i];
+  }
+  if (pubOr === 0) {
+    throw new AllZeroDhError();
+  }
+  const privSodium = toSodiumBytes(sodium, privateKey);
+  const pubSodium = toSodiumBytes(sodium, publicKey);
+  try {
+    let out: Uint8Array;
+    try {
+      out = sodium.crypto_scalarmult(privSodium, pubSodium);
+    } catch {
+      throw new AllZeroDhError();
+    }
+    assertNonZeroSharedSecret(out);
+    return out;
+  } finally {
+    zeroMemory(privSodium, sodium);
+    zeroMemory(pubSodium, sodium);
+  }
+}
+
 /**
  * Initializes an X25519 Double Ratchet session from a 32-byte shared secret.
  * The initiator provides the responder's initial X25519 ratchet public key so
@@ -1474,11 +1539,9 @@ export async function initDoubleRatchetSession(params: {
     throw new Error("Initiator requires a 32-byte remote DH public key.");
   }
 
-  const privSodium = toSodiumBytes(sodium, keyPair.privateKey);
-  const pubSodium = toSodiumBytes(sodium, params.remoteDhPublicKey);
   let dhOut: Uint8Array | undefined;
   try {
-    dhOut = sodium.crypto_scalarmult(privSodium, pubSodium);
+    dhOut = computeValidatedX25519(sodium, keyPair.privateKey, params.remoteDhPublicKey);
     const { rootKey, chainKey: sendChainKey } = hkdfRootStep(
       sodium,
       params.sharedSecret,
@@ -1498,8 +1561,6 @@ export async function initDoubleRatchetSession(params: {
       drSkippedKeys: new Map(),
     };
   } finally {
-    zeroMemory(privSodium, sodium);
-    zeroMemory(pubSodium, sodium);
     zeroMemory(dhOut, sodium);
   }
 }
@@ -1519,19 +1580,17 @@ export async function dhRatchetStep(
     throw new Error("Remote DH public key must be 32 bytes.");
   }
   const prevSendChainLength = session.sendCounter;
-  const oldPrivSodium = toSodiumBytes(sodium, session.dhSendPrivateKey);
-  const remotePubSodium = toSodiumBytes(sodium, remoteDhPublicKey);
   const newDh = sodium.crypto_box_keypair();
   let dhRecv: Uint8Array | undefined;
   let dhSend: Uint8Array | undefined;
   let intermediateRoot: Uint8Array | undefined;
   try {
-    dhRecv = sodium.crypto_scalarmult(oldPrivSodium, remotePubSodium);
+    dhRecv = computeValidatedX25519(sodium, session.dhSendPrivateKey, remoteDhPublicKey);
     const recvDerived = hkdfRootStep(sodium, session.rootKey, dhRecv);
     intermediateRoot = recvDerived.rootKey;
     const receiveChainKey = recvDerived.chainKey;
 
-    dhSend = sodium.crypto_scalarmult(newDh.privateKey, remotePubSodium);
+    dhSend = computeValidatedX25519(sodium, newDh.privateKey, remoteDhPublicKey);
     const sendDerived = hkdfRootStep(sodium, intermediateRoot, dhSend);
     const rootKey = sendDerived.rootKey;
     const sendChainKey = sendDerived.chainKey;
@@ -1555,8 +1614,6 @@ export async function dhRatchetStep(
       drSkippedKeys: session.drSkippedKeys,
     };
   } finally {
-    zeroMemory(oldPrivSodium, sodium);
-    zeroMemory(remotePubSodium, sodium);
     zeroMemory(dhRecv, sodium);
     zeroMemory(dhSend, sodium);
     zeroMemory(intermediateRoot, sodium);
@@ -1804,3 +1861,480 @@ export async function decryptDoubleRatchetMessage(
     zeroMemory(plaintext, sodium);
   }
 }
+
+// ============================================================================
+// UQZERA VAULT PROTOCOL v1.11.3 Phase 3:
+// C-28 Dominant Peer Ordering, Transcript_final & RK_0 Derivation, Cert_i,
+// and C-19 Per-sessionId resetCounter Namespace
+// ============================================================================
+
+const RATCHET_INIT_LABEL = "uqzera:v1.9:ratchet-init";
+const DEVICE_CERT_DOMAIN = textEncoder.encode("uqzera:v1.11.3:device-cert\x00");
+
+async function sha256Digest(bytes: Uint8Array): Promise<Uint8Array> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  const out = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return new Uint8Array(out);
+}
+
+/**
+ * Computes the canonical 32-byte composite peer identifier:
+ * `peerId = vaultId (16B UUID) || deviceId (16B UUID)`.
+ */
+export function computeCompositePeerId(
+  vaultId: Uint8Array,
+  deviceId: Uint8Array,
+): Uint8Array {
+  if (vaultId.byteLength !== 16 || deviceId.byteLength !== 16) {
+    throw new Error("vaultId and deviceId must each be 16-byte UUID buffers.");
+  }
+  return concatBytes(toNativeBytes(vaultId), toNativeBytes(deviceId));
+}
+
+/**
+ * Deterministic Dominant Peer ordering (C-28):
+ * `Dominant(A, B) = max((vaultId_A || deviceId_A), (vaultId_B || deviceId_B))`
+ * in raw 32-byte unsigned lexicographical order.
+ */
+export function resolvePeerDominance(
+  peerIdA: Uint8Array,
+  peerIdB: Uint8Array,
+): {
+  dominantId: Uint8Array;
+  subordinateId: Uint8Array;
+  isADominant: boolean;
+} {
+  const a = toNativeBytes(peerIdA);
+  const b = toNativeBytes(peerIdB);
+  if (a.byteLength !== 32 || b.byteLength !== 32) {
+    throw new Error("Composite peer IDs must be 32 bytes.");
+  }
+  const cmp = compareBytesLexicographic(a, b);
+  if (cmp === 0) {
+    throw new Error("Cannot elect session dominance between identical (vaultId || deviceId) peers.");
+  }
+  if (cmp > 0) {
+    return { dominantId: a, subordinateId: b, isADominant: true };
+  }
+  return { dominantId: b, subordinateId: a, isADominant: false };
+}
+
+export interface FinalElectionTranscriptInput {
+  sessionGeneration: bigint | number;
+  winningSessionId: string | Uint8Array;
+  winningProposalHash: Uint8Array;
+  dominantId: Uint8Array;
+  subordinateId: Uint8Array;
+  dominantEphemeralPub: Uint8Array;
+  subordinateEphemeralPub: Uint8Array;
+}
+
+/**
+ * Builds the canonical deterministic CBOR `Transcript_final` (C-28):
+ * `CBOR_det({
+ *   0: sessionGeneration,
+ *   1: winningSessionId,
+ *   2: winningProposalHash,
+ *   3: dominantId,
+ *   4: subordinateId,
+ *   5: dominantEphemeralPub,
+ *   6: subordinateEphemeralPub
+ * })`
+ */
+export function buildFinalElectionTranscript(
+  input: FinalElectionTranscriptInput,
+): Uint8Array {
+  const gen = BigInt(input.sessionGeneration);
+  if (gen < BigInt(0)) {
+    throw new Error("sessionGeneration must be non-negative.");
+  }
+  const propHash = toNativeBytes(input.winningProposalHash);
+  const domId = toNativeBytes(input.dominantId);
+  const subId = toNativeBytes(input.subordinateId);
+  const domEph = toNativeBytes(input.dominantEphemeralPub);
+  const subEph = toNativeBytes(input.subordinateEphemeralPub);
+
+  if (
+    propHash.byteLength !== 32 ||
+    domId.byteLength !== 32 ||
+    subId.byteLength !== 32 ||
+    domEph.byteLength !== 32 ||
+    subEph.byteLength !== 32
+  ) {
+    throw new Error("winningProposalHash, peer IDs, and ephemeral public keys must each be 32 bytes.");
+  }
+  if (compareBytesLexicographic(domId, subId) <= 0) {
+    throw new Error("Invalid dominance role mapping: dominantId must be strictly greater than subordinateId.");
+  }
+  const sessionIdVal =
+    typeof input.winningSessionId === "string"
+      ? input.winningSessionId
+      : toNativeBytes(input.winningSessionId);
+  if (
+    (typeof sessionIdVal === "string" && sessionIdVal.length === 0) ||
+    (sessionIdVal instanceof Uint8Array && sessionIdVal.byteLength === 0)
+  ) {
+    throw new Error("winningSessionId must be non-empty.");
+  }
+
+  return encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, gen],
+      [1, sessionIdVal],
+      [2, propHash],
+      [3, domId],
+      [4, subId],
+      [5, domEph],
+      [6, subEph],
+    ]),
+  );
+}
+
+/**
+ * Derives `RK_0` via RFC 5869 HKDF-SHA256:
+ * - `DH = X25519(myEphPriv, peerEphPub)` (hard-rejects all-zero DH output)
+ * - `RK_0 = HKDF-SHA256(ikm = DH, salt = winningProposalHash, info = lp("uqzera:v1.9:ratchet-init") || SHA-256(Transcript_final), len = 32)`
+ */
+export async function deriveElectionRootKey(
+  params: FinalElectionTranscriptInput & {
+    localPeerId: Uint8Array;
+    localEphemeralPriv: Uint8Array;
+    localEphemeralPub: Uint8Array;
+    remoteEphemeralPub: Uint8Array;
+  },
+): Promise<{
+  rk0: Uint8Array;
+  transcriptFinal: Uint8Array;
+  transcriptHash: Uint8Array;
+  isLocalDominant: boolean;
+}> {
+  const sodium = await initCrypto();
+  const localId = toNativeBytes(params.localPeerId);
+  const domId = toNativeBytes(params.dominantId);
+  const subId = toNativeBytes(params.subordinateId);
+  const localPub = toNativeBytes(params.localEphemeralPub);
+  const remotePub = toNativeBytes(params.remoteEphemeralPub);
+  const domEph = toNativeBytes(params.dominantEphemeralPub);
+  const subEph = toNativeBytes(params.subordinateEphemeralPub);
+
+  let isLocalDominant: boolean;
+  if (compareBytesLexicographic(localId, domId) === 0) {
+    isLocalDominant = true;
+    if (
+      compareBytesLexicographic(localPub, domEph) !== 0 ||
+      compareBytesLexicographic(remotePub, subEph) !== 0
+    ) {
+      throw new Error("Ephemeral public keys do not match Dominant/Subordinate transcript slots.");
+    }
+  } else if (compareBytesLexicographic(localId, subId) === 0) {
+    isLocalDominant = false;
+    if (
+      compareBytesLexicographic(localPub, subEph) !== 0 ||
+      compareBytesLexicographic(remotePub, domEph) !== 0
+    ) {
+      throw new Error("Ephemeral public keys do not match Dominant/Subordinate transcript slots.");
+    }
+  } else {
+    throw new Error("localPeerId matches neither dominantId nor subordinateId.");
+  }
+
+  const transcriptFinal = buildFinalElectionTranscript(params);
+  const transcriptHash = await sha256Digest(transcriptFinal);
+  const hkdfInfo = concatBytes(lengthPrefixU16(RATCHET_INIT_LABEL), transcriptHash);
+
+  let dhShared: Uint8Array | undefined;
+  let prk: Uint8Array | undefined;
+  let saltSodium: Uint8Array | undefined;
+  let ikmSodium: Uint8Array | undefined;
+  let t1Input: Uint8Array | undefined;
+  try {
+    dhShared = computeValidatedX25519(
+      sodium,
+      params.localEphemeralPriv,
+      params.remoteEphemeralPub,
+    );
+    saltSodium = toSodiumBytes(sodium, params.winningProposalHash);
+    ikmSodium = toSodiumBytes(sodium, dhShared);
+    // RFC 5869 Extract: PRK = HMAC-SHA256(key = salt, msg = IKM)
+    prk = sodium.crypto_auth_hmacsha256(ikmSodium, saltSodium);
+    // RFC 5869 Expand (L = 32 -> T(1) = HMAC-SHA256(key = PRK, msg = info || 0x01))
+    t1Input = toSodiumBytes(sodium, concatBytes(hkdfInfo, Uint8Array.of(0x01)));
+    const rk0 = toNativeBytes(sodium.crypto_auth_hmacsha256(t1Input, prk));
+    return {
+      rk0,
+      transcriptFinal,
+      transcriptHash,
+      isLocalDominant,
+    };
+  } finally {
+    zeroMemory(dhShared, sodium);
+    zeroMemory(prk, sodium);
+    zeroMemory(saltSodium, sodium);
+    zeroMemory(ikmSodium, sodium);
+    zeroMemory(t1Input, sodium);
+  }
+}
+
+/**
+ * Derives an activated DoubleRatchetSession from `(rk0, isLocalDominant)` so both
+ * peers can immediately transmit or receive regardless of whether Outcome 1 or
+ * Outcome 2 occurred.
+ */
+export async function deriveActivatedDoubleRatchetFromElection(params: {
+  rk0: Uint8Array;
+  isLocalDominant: boolean;
+  remotePubKey: string;
+  localEphemeralKeyPair: { publicKey: Uint8Array; privateKey: Uint8Array };
+  remoteEphemeralPub: Uint8Array;
+  sessionId: string;
+  sessionGeneration: bigint;
+}): Promise<DoubleRatchetSession> {
+  const sodium = await initCrypto();
+  const domChainInfo = textEncoder.encode("uqzera:v1.11.3:dom-send-chain\x01");
+  const subChainInfo = textEncoder.encode("uqzera:v1.11.3:sub-send-chain\x01");
+  const rkSodium = toSodiumBytes(sodium, params.rk0);
+  try {
+    const domChain = toNativeBytes(
+      sodium.crypto_auth_hmacsha256(toSodiumBytes(sodium, domChainInfo), rkSodium),
+    );
+    const subChain = toNativeBytes(
+      sodium.crypto_auth_hmacsha256(toSodiumBytes(sodium, subChainInfo), rkSodium),
+    );
+    return {
+      remotePubKey: params.remotePubKey,
+      rootKey: params.rk0.slice(),
+      dhSendPrivateKey: params.localEphemeralKeyPair.privateKey.slice(),
+      dhSendPublicKey: params.localEphemeralKeyPair.publicKey.slice(),
+      dhRecvPublicKey: params.remoteEphemeralPub.slice(),
+      sendChainKey: params.isLocalDominant ? domChain : subChain,
+      receiveChainKey: params.isLocalDominant ? subChain : domChain,
+      sendCounter: 0,
+      receiveCounter: 0,
+      prevSendChainLength: 0,
+      drSkippedKeys: new Map(),
+      sessionId: params.sessionId,
+      sessionGeneration: params.sessionGeneration,
+      lastResetCounter: 0,
+    };
+  } finally {
+    zeroMemory(rkSodium, sodium);
+  }
+}
+
+export interface PeerDeviceCertificate {
+  vaultId: Uint8Array; // 16B
+  deviceId: Uint8Array; // 16B
+  deviceSigningPubKey: Uint8Array; // 32B Ed25519
+  deviceEncryptionPubKey: Uint8Array; // 32B X25519
+  issuedEpoch: bigint;
+  expiresAtMs: bigint;
+  rootSignature: Uint8Array; // 64B Ed25519 signed by peer root signing key
+}
+
+export function buildDeviceCertSigningBytes(
+  cert: Omit<PeerDeviceCertificate, "rootSignature">,
+): Uint8Array {
+  if (
+    cert.vaultId.byteLength !== 16 ||
+    cert.deviceId.byteLength !== 16 ||
+    cert.deviceSigningPubKey.byteLength !== 32 ||
+    cert.deviceEncryptionPubKey.byteLength !== 32 ||
+    cert.issuedEpoch <= BigInt(0) ||
+    cert.expiresAtMs <= BigInt(0)
+  ) {
+    throw new Error("Invalid PeerDeviceCertificate field lengths or epoch/expiry.");
+  }
+  const cbor = encodeDeterministicCbor(
+    new Map<number, unknown>([
+      [0, toNativeBytes(cert.vaultId)],
+      [1, toNativeBytes(cert.deviceId)],
+      [2, toNativeBytes(cert.deviceSigningPubKey)],
+      [3, toNativeBytes(cert.deviceEncryptionPubKey)],
+      [4, cert.issuedEpoch],
+      [5, cert.expiresAtMs],
+    ]),
+  );
+  return concatBytes(DEVICE_CERT_DOMAIN, cbor);
+}
+
+export async function signPeerDeviceCertificate(
+  cert: Omit<PeerDeviceCertificate, "rootSignature">,
+  rootSigningPrivateKey: Uint8Array,
+): Promise<PeerDeviceCertificate> {
+  const rootSignature = await signMessage(
+    buildDeviceCertSigningBytes(cert),
+    rootSigningPrivateKey,
+  );
+  return {
+    vaultId: toNativeBytes(cert.vaultId),
+    deviceId: toNativeBytes(cert.deviceId),
+    deviceSigningPubKey: toNativeBytes(cert.deviceSigningPubKey),
+    deviceEncryptionPubKey: toNativeBytes(cert.deviceEncryptionPubKey),
+    issuedEpoch: cert.issuedEpoch,
+    expiresAtMs: cert.expiresAtMs,
+    rootSignature,
+  };
+}
+
+export async function verifyPeerDeviceCertificate(
+  cert: PeerDeviceCertificate,
+  expectedRootSigningPubKey: Uint8Array,
+  nowMs: bigint = BigInt(Date.now()),
+): Promise<boolean> {
+  if (
+    !cert ||
+    expectedRootSigningPubKey.byteLength !== 32 ||
+    cert.rootSignature?.byteLength !== 64
+  ) {
+    return false;
+  }
+  if (cert.expiresAtMs <= nowMs) {
+    return false;
+  }
+  try {
+    return await verifySignature(
+      buildDeviceCertSigningBytes(cert),
+      toNativeBytes(cert.rootSignature),
+      toNativeBytes(expectedRootSigningPubKey),
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// C-19: Per-sessionId resetCounter Namespace
+// ============================================================================
+
+export interface SessionResetNamespaceState {
+  sessionGeneration: bigint;
+  activeSessionId: string | null;
+  perSessionLastResetCounter: Record<string, number>;
+  retiredSessionIds: string[];
+}
+
+export class ResetCounterRejectionError extends Error {
+  readonly code: "SESSION_RETIRED" | "STALE_GENERATION" | "UNKNOWN_SESSION_ID" | "STALE_RESET_COUNTER";
+  constructor(
+    code: "SESSION_RETIRED" | "STALE_GENERATION" | "UNKNOWN_SESSION_ID" | "STALE_RESET_COUNTER",
+    message: string,
+  ) {
+    super(message);
+    this.name = "ResetCounterRejectionError";
+    this.code = code;
+  }
+}
+
+export function createResetNamespaceState(
+  initial?: Partial<SessionResetNamespaceState>,
+): SessionResetNamespaceState {
+  return {
+    sessionGeneration: initial?.sessionGeneration ?? BigInt(0),
+    activeSessionId: initial?.activeSessionId ?? null,
+    perSessionLastResetCounter: { ...(initial?.perSessionLastResetCounter ?? {}) },
+    retiredSessionIds: [...(initial?.retiredSessionIds ?? [])],
+  };
+}
+
+/**
+ * Activates `(sessionGeneration + 1, newSessionId)` with `lastResetCounter = 0`
+ * and retires the prior `activeSessionId` so old-session replays remain permanently
+ * rejected (C-19 / T-39).
+ */
+export function activateSessionInResetNamespace(
+  state: SessionResetNamespaceState,
+  params: { sessionGeneration: bigint; sessionId: string },
+): SessionResetNamespaceState {
+  if (!params.sessionId) {
+    throw new Error("sessionId must be non-empty.");
+  }
+  if (params.sessionGeneration !== state.sessionGeneration + BigInt(1)) {
+    throw new Error(
+      `Invalid generation jump: expected ${(state.sessionGeneration + BigInt(1)).toString()}, got ${params.sessionGeneration.toString()}.`,
+    );
+  }
+  if (
+    state.retiredSessionIds.includes(params.sessionId) ||
+    state.activeSessionId === params.sessionId
+  ) {
+    throw new Error("Cannot activate a previously used or retired sessionId.");
+  }
+  const retired = [...state.retiredSessionIds];
+  if (state.activeSessionId && !retired.includes(state.activeSessionId)) {
+    retired.push(state.activeSessionId);
+  }
+  return {
+    sessionGeneration: params.sessionGeneration,
+    activeSessionId: params.sessionId,
+    perSessionLastResetCounter: {
+      ...state.perSessionLastResetCounter,
+      [params.sessionId]: 0,
+    },
+    retiredSessionIds: retired,
+  };
+}
+
+/**
+ * Validates an inbound control/ratchet frame carrying `(sessionGeneration, sessionId, resetCounter)`:
+ * - Rejects retired `sessionId`s (`SESSION_RETIRED`), even if `resetCounter` is higher.
+ * - Rejects `sessionGeneration !== state.sessionGeneration` or mismatched `sessionId`.
+ * - For `isInitialActivationFrame === true` on a newly activated session whose
+ *   `lastResetCounter === 0`, accepts `resetCounter === 0` once without decrementing.
+ * - For all reset frames on an existing `sessionId`, strictly rejects
+ *   `resetCounter <= state.perSessionLastResetCounter[sessionId]` (`STALE_RESET_COUNTER`)
+ *   and advances `perSessionLastResetCounter[sessionId] = resetCounter`.
+ */
+export function validateAndAdvanceResetCounter(
+  state: SessionResetNamespaceState,
+  frame: {
+    sessionGeneration: bigint;
+    sessionId: string;
+    resetCounter: number;
+    isInitialSessionFrame?: boolean;
+  },
+): SessionResetNamespaceState {
+  if (!Number.isSafeInteger(frame.resetCounter) || frame.resetCounter < 0) {
+    throw new ResetCounterRejectionError("STALE_RESET_COUNTER", "resetCounter must be a non-negative integer.");
+  }
+  if (state.retiredSessionIds.includes(frame.sessionId)) {
+    throw new ResetCounterRejectionError(
+      "SESSION_RETIRED",
+      `Session '${frame.sessionId}' is retired; replay rejected.`,
+    );
+  }
+  if (frame.sessionGeneration !== state.sessionGeneration) {
+    throw new ResetCounterRejectionError(
+      "STALE_GENERATION",
+      `Expected sessionGeneration ${state.sessionGeneration.toString()}, received ${frame.sessionGeneration.toString()}.`,
+    );
+  }
+  if (state.activeSessionId !== frame.sessionId) {
+    throw new ResetCounterRejectionError(
+      "UNKNOWN_SESSION_ID",
+      `Session '${frame.sessionId}' is not the active session.`,
+    );
+  }
+
+  const lastCounter = state.perSessionLastResetCounter[frame.sessionId] ?? 0;
+
+  if (frame.isInitialSessionFrame && frame.resetCounter === 0 && lastCounter === 0) {
+    return state;
+  }
+
+  if (frame.resetCounter <= lastCounter) {
+    throw new ResetCounterRejectionError(
+      "STALE_RESET_COUNTER",
+      `resetCounter ${frame.resetCounter} <= lastResetCounter ${lastCounter} for session '${frame.sessionId}'.`,
+    );
+  }
+
+  return {
+    ...state,
+    perSessionLastResetCounter: {
+      ...state.perSessionLastResetCounter,
+      [frame.sessionId]: frame.resetCounter,
+    },
+  };
+}
+
