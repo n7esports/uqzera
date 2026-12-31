@@ -4,7 +4,7 @@ import React from "react";
 import { usePathname } from "next/navigation";
 import { VaultAuthGate } from "@/components/auth/VaultAuthGate";
 
-const APP_ROUTE_PREFIXES = ["/chats", "/notes", "/settings"];
+const APP_ROUTE_PREFIXES = ["/chats", "/groups", "/notes", "/settings"];
 
 function isAppRoute(pathname: string | null): boolean {
   if (!pathname) return false;

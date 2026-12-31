@@ -59,9 +59,12 @@ export default function IconRail({
   const totalUnread = useChatStore((s) =>
     s.chats.reduce((acc, chat) => acc + (chat.unreadCount || 0), 0),
   );
-  const pendingRequestCount = useChatStore((s) => s.pendingRequests.length);
+  const pendingRequestCount = useChatStore(
+    (s) => s.pendingRequests.length + s.pendingGroupInvites.length,
+  );
 
   const onChatsRoute = pathname === "/chats" || pathname?.startsWith("/chats/") || false;
+  const onGroupsRoute = pathname === "/groups" || pathname?.startsWith("/groups/") || false;
   const onNotesRoute = pathname === "/notes" || pathname?.startsWith("/notes/") || false;
   const onSettingsRoute = pathname === "/settings" || pathname?.startsWith("/settings/") || false;
 
@@ -277,21 +280,39 @@ export default function IconRail({
 
           <motion.button
             type="button"
-            data-testid="rail-guide"
+            data-testid="rail-groups"
             whileTap={{ scale: 0.9 }}
-            aria-label="Guide"
-            title="Guide (Alt+4)"
-            aria-current={guideTabActive ? "page" : undefined}
-            onClick={handleGuide}
-            className={itemClass(guideTabActive)}
+            aria-label="Groups"
+            title="Groups (Alt+4)"
+            aria-current={onGroupsRoute ? "page" : undefined}
+            onClick={() => {
+              setGuideActive(false);
+              if (onGroupsRoute) return;
+              navigateWithLoader("/groups");
+            }}
+            className={itemClass(onGroupsRoute)}
           >
-            {renderActiveLayers(guideTabActive)}
+            {renderActiveLayers(onGroupsRoute)}
             <motion.span
               className="relative z-10 inline-flex"
-              animate={guideTabActive ? { scaleX: [0.85, 1.05, 1] } : { scaleX: 1 }}
+              animate={onGroupsRoute ? { scaleX: [0.85, 1.05, 1] } : { scaleX: 1 }}
               transition={{ duration: 0.22, ease: UQZ_EASE }}
             >
-              <BookOpen className="h-[19px] w-[19px]" strokeWidth={1.9} aria-hidden="true" />
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-[19px] w-[19px]"
+                aria-hidden="true"
+              >
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
             </motion.span>
           </motion.button>
         </nav>

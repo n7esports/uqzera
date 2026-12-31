@@ -123,9 +123,12 @@ export default function AddPersonWorkspace({
 }: AddPersonWorkspaceProps) {
   const chats = useChatStore((s) => s.chats);
   const pendingRequests = useChatStore((s) => s.pendingRequests) ?? EMPTY_PENDING_REQUESTS;
+  const pendingGroupInvites = useChatStore((s) => s.pendingGroupInvites);
   const addContact = useChatStore((s) => s.addContact);
   const acceptPendingRequest = useChatStore((s) => s.acceptPendingRequest);
   const dismissPendingRequest = useChatStore((s) => s.dismissPendingRequest);
+  const acceptGroupInvite = useChatStore((s) => s.acceptGroupInvite);
+  const declineGroupInvite = useChatStore((s) => s.declineGroupInvite);
   const setActiveChat = useChatStore((s) => s.setActiveChat);
   const showToast = useChatStore((s) => s.showToast);
   const identity = useVaultStore((s) => s.identity);
@@ -1382,12 +1385,56 @@ export default function AddPersonWorkspace({
                 </p>
               </div>
 
-              {pendingRequests.length === 0 ? (
+              {pendingRequests.length === 0 && pendingGroupInvites.length === 0 ? (
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-6 text-center text-sm text-[var(--text-muted)]">
-                  No pending contact requests.
+                  No pending contact or group requests.
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {pendingGroupInvites.map((invite) => (
+                    <div
+                      key={invite.groupId}
+                      data-testid={`inbox-group-invite-${invite.groupId}`}
+                      className="rounded-xl border border-[var(--accent-border)] bg-[var(--surface-subtle)] p-4 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-[var(--text-primary)]">
+                            Group Invite: {invite.groupName}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            Invited by{" "}
+                            <code className="font-mono">
+                              {invite.senderPubKey.slice(0, 12)}...{invite.senderPubKey.slice(-4)}
+                            </code>{" "}
+                            ({invite.memberPubKeys.length + 1} members)
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const joined = await acceptGroupInvite(invite.groupId);
+                            if (joined) {
+                              setActiveChat(joined.id);
+                              onJumpToChat?.(joined.id);
+                            }
+                          }}
+                          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                        >
+                          Accept Group
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => declineGroupInvite(invite.groupId)}
+                          className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--danger)]"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                   {pendingRequests.map((req) => {
                     const key = req.senderEncryptionPubKey;
                     const nick = pendingNicknames[key] ?? "";

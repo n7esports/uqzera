@@ -22,6 +22,9 @@ export function getRouteLoadingLabel(href: string): string {
   if (lower.includes("view=add-person") || lower.startsWith("/contacts")) {
     return "Opening Contacts";
   }
+  if (lower.startsWith("/groups")) {
+    return "Opening Groups";
+  }
   if (lower.includes("view=guide") || lower.startsWith("/guide")) {
     return "Opening Guide";
   }

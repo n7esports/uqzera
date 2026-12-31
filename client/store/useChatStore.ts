@@ -3,9 +3,15 @@
 import { create } from "zustand";
 import { useVaultStore, registerMemoryKeyCleanup } from "./useVaultStore";
 import { DEFAULT_TTL_SECONDS, useSettingsStore } from "./useSettingsStore";
-import { type ChatMessage, type ChatSummary, type MessageStatus, type InnerPayload, type MessageAttachment, type MessageReplyRef, type PendingRequest, type Channel, type DeviceSession, type ToastNotification, type Note } from "../types";
+import { type ChatMessage, type ChatSummary, type MessageStatus, type InnerPayload, type MessageAttachment, type MessageReplyRef, type PendingRequest, type Channel, type DeviceSession, type ToastNotification, type Note, type GroupMember, type GroupMetadata, type PendingGroupInvite } from "../types";
 import * as sqliteStore from "../lib/sqliteStore";
 import { getRelayUrl } from "../lib/contracts/relayClient";
+import {
+  encodeGroupWirePayload,
+  formatShortKeyHash,
+  generateGroupId,
+  parseGroupWirePayload,
+} from "../lib/groups";
 import {
   buildEnvelope,
   buildSignedReceipt,
@@ -27,12 +33,14 @@ import { EncryptedOutbox } from "../lib/outbox";
 import { filterExpiredMessages } from "../lib/portableBackup";
 
 // Re-export types for use by other components
-export type { ChatMessage, ChatSummary, MessageStatus, MessageReplyRef, PendingRequest, InnerPayload, MessageAttachment };
+export type { ChatMessage, ChatSummary, MessageStatus, MessageReplyRef, PendingRequest, InnerPayload, MessageAttachment, GroupMember, GroupMetadata, PendingGroupInvite };
 
 export const SANDBOX_CHAT_ID = "sandbox-demo";
 export const SANDBOX_SEEDED_STORAGE_KEY = "uqzera.sandbox.seeded";
 export const ACCEPTED_PEERS_STORAGE_KEY = "uqzera.accepted-peers.v1";
 export const PENDING_REQUESTS_STORAGE_KEY = "uqzera.pending-requests.v1";
+export const GROUPS_STORAGE_KEY = "uqzera.groups.v1";
+export const PENDING_GROUP_INVITES_STORAGE_KEY = "uqzera.pending-group-invites.v1";
 export const SYNC_BROADCAST_CHANNEL = "uqzera-sync";
 const SANDBOX_PUBKEY = "uqz1.sandbox.local.demo";
 const SANDBOX_SEED_MSG_1_ID = "sandbox-seed-1";
@@ -75,6 +83,8 @@ export interface ChatState {
   chats: ChatSummary[];
   messagesMap: Record<string, any[]>;
   pendingRequests: PendingRequest[];
+  groups: GroupMetadata[];
+  pendingGroupInvites: PendingGroupInvite[];
   isRelayConnected: boolean;
   relayStatus: "disconnected" | "connecting" | "connected" | "error";
   transportError: string | null;
@@ -113,6 +123,16 @@ export interface ChatState {
   dismissToast: (toastId: string) => void;
   acceptPendingRequest: (senderKey: string, nickname?: string) => Promise<void>;
   dismissPendingRequest: (senderKey: string) => void;
+  createGroup: (
+    groupName: string,
+    members: Array<{ encryptionPubKey: string; signingPubKey?: string; alias?: string }>,
+  ) => Promise<ChatSummary>;
+  addGroupMembers: (
+    groupId: string,
+    newMembers: Array<{ encryptionPubKey: string; signingPubKey?: string; alias?: string }>,
+  ) => Promise<GroupMetadata | null>;
+  acceptGroupInvite: (groupId: string) => Promise<ChatSummary | null>;
+  declineGroupInvite: (groupId: string) => void;
   syncPendingRequestsFromStorage: () => void;
   confirmPeerKeyChange: (chatId: string) => Promise<void>;
   setDraftText: (chatId: string, draft: string) => void;
@@ -769,7 +789,143 @@ async function storeDecryptedIncomingMessage(
   }
 }
 
-async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
+function loadStoredGroups(): GroupMetadata[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(GROUPS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as GroupMetadata[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistGroups(groups: GroupMetadata[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(GROUPS_STORAGE_KEY, JSON.stringify(groups));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadStoredGroupInvites(): PendingGroupInvite[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(PENDING_GROUP_INVITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingGroupInvite[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistGroupInvites(invites: PendingGroupInvite[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PENDING_GROUP_INVITES_STORAGE_KEY, JSON.stringify(invites));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function sendPairwiseGroupEnvelope(
+  recipientEncPubKey: string,
+  recipientSigningPubKey: string | undefined,
+  wireContent: string,
+  messageId: string,
+  timestamp: number,
+): Promise<boolean> {
+  const { identity } = useVaultStore.getState();
+  const recipientPubKeyBytes = tryDecode32ByteKey(recipientEncPubKey);
+  if (!identity || !recipientPubKeyBytes) return false;
+
+  const sessionKey = `grp-peer:${recipientEncPubKey.toLowerCase()}`;
+  let messageKey: Uint8Array | undefined;
+  let sendChainKey: Uint8Array | undefined;
+  let receiveChainKey: Uint8Array | undefined;
+  let nextSendChainKey: Uint8Array | undefined;
+  try {
+    const storedSession = await sqliteStore.getSession(sessionKey);
+    let ratchetSession: RatchetSession;
+    if (storedSession) {
+      sendChainKey = decodeBytes(storedSession.sendChainKey);
+      receiveChainKey = decodeBytes(storedSession.receiveChainKey);
+      ratchetSession = {
+        remotePubKey: storedSession.remotePubKey,
+        sendChainKey,
+        receiveChainKey,
+        sendCounter: storedSession.sendCounter,
+        receiveCounter: storedSession.receiveCounter,
+      };
+    } else {
+      ratchetSession = await createRatchetSession(
+        identity.encryptionPublicKey,
+        identity.encryptionPrivateKey,
+        recipientPubKeyBytes,
+      );
+      sendChainKey = ratchetSession.sendChainKey;
+      receiveChainKey = ratchetSession.receiveChainKey;
+    }
+
+    const counter = ratchetSession.sendCounter;
+    const rotated = await rotateSessionKey(ratchetSession, "send");
+    messageKey = rotated.messageKey;
+    nextSendChainKey = rotated.session.sendChainKey;
+
+    const payload: ProtocolInnerPayload = {
+      type: "text",
+      content: wireContent,
+    };
+
+    const envelope = await buildEnvelope(
+      payload,
+      recipientPubKeyBytes,
+      messageKey,
+      timestamp,
+      counter,
+    );
+    const validSigningPubKey =
+      recipientSigningPubKey && tryDecode32ByteKey(recipientSigningPubKey)
+        ? recipientSigningPubKey
+        : undefined;
+    const packet = await signEnvelope(
+      envelope,
+      identity,
+      messageId,
+      validSigningPubKey,
+    );
+
+    await sqliteStore.saveSession({
+      id: sessionKey,
+      remotePubKey: rotated.session.remotePubKey,
+      sendChainKey: encodeBytes(rotated.session.sendChainKey),
+      receiveChainKey: encodeBytes(rotated.session.receiveChainKey),
+      sendCounter: rotated.session.sendCounter,
+      receiveCounter: rotated.session.receiveCounter,
+    });
+
+    try {
+      await transportManager.sendEnvelope(packet);
+      return true;
+    } catch {
+      if (activeOutbox) {
+        await activeOutbox.enqueue(packet).catch(() => {});
+      }
+      return false;
+    }
+  } finally {
+    recipientPubKeyBytes.fill(0);
+    messageKey?.fill(0);
+    sendChainKey?.fill(0);
+    receiveChainKey?.fill(0);
+    nextSendChainKey?.fill(0);
+  }
+}
+
+export async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
   if (!(await verifySignedEnvelope(packet))) {
     return;
   }
@@ -791,6 +947,144 @@ async function handleIncomingEnvelope(packet: SignedEnvelope): Promise<void> {
   await initVaultSqlite();
   if (!hasDeviceKeys()) {
     return;
+  }
+
+  // Handle E2EE Group control and message payloads before 1-to-1 routing
+  const groupWire =
+    payload.type === "text" ? parseGroupWirePayload(payload.content) : null;
+  if (groupWire) {
+    if (groupWire.type === "GROUP_INVITE") {
+      const stateNow = useChatStore.getState();
+      const alreadyJoined = stateNow.groups.some((g) => g.groupId === groupWire.groupId);
+      if (alreadyJoined) return;
+      let isNewInvite = false;
+      let nextInvitesSnapshot: PendingGroupInvite[] | null = null;
+      useChatStore.setState((prev) => {
+        if (prev.pendingGroupInvites.some((inv) => inv.groupId === groupWire.groupId)) {
+          return prev;
+        }
+        isNewInvite = true;
+        const nextInvites: PendingGroupInvite[] = [
+          ...prev.pendingGroupInvites,
+          {
+            groupId: groupWire.groupId,
+            groupName: groupWire.groupName,
+            creatorPubKey: groupWire.creatorPubKey,
+            senderPubKey: packet.senderEncryptionPubKey,
+            senderSigningPubKey: packet.senderPubKey,
+            memberPubKeys: groupWire.memberPubKeys,
+            memberSigningPubKeys: groupWire.memberSigningPubKeys,
+            receivedAt: packet.envelope.timestamp || Date.now(),
+          },
+        ];
+        nextInvitesSnapshot = nextInvites;
+        return { pendingGroupInvites: nextInvites };
+      });
+      if (nextInvitesSnapshot) {
+        persistGroupInvites(nextInvitesSnapshot);
+      }
+      if (isNewInvite && typeof window !== "undefined") {
+        const settings = useSettingsStore.getState();
+        useChatStore.getState().showToast({
+          id: `grp-invite-${groupWire.groupId.slice(0, 12)}`,
+          message: `Group invite received: ${groupWire.groupName}`,
+          type: "info",
+        });
+        void import("../lib/notifications")
+          .then((mod) =>
+            mod.notifyIncomingMessage({
+              senderAlias: groupWire.groupName,
+              preview: settings.hideNotificationPreviews
+                ? undefined
+                : "New group invite request",
+              route: "/chats?view=add-person",
+              playSound: settings.notificationSounds,
+              enabled: settings.notificationsEnabled,
+              isDifferentThread: true,
+            }),
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (groupWire.type === "GROUP_INVITE_ACCEPT") {
+      useChatStore.setState((prev) => {
+        const nextGroups = prev.groups.map((g) => {
+          if (g.groupId !== groupWire.groupId) return g;
+          const exists = g.members.some(
+            (m) => m.encryptionPubKey.toLowerCase() === packet.senderEncryptionPubKey.toLowerCase(),
+          );
+          if (exists) return g;
+          return {
+            ...g,
+            updatedAt: Date.now(),
+            members: [
+              ...g.members,
+              {
+                encryptionPubKey: packet.senderEncryptionPubKey,
+                signingPubKey: packet.senderPubKey,
+                addedAt: Date.now(),
+              },
+            ],
+          };
+        });
+        persistGroups(nextGroups);
+        return { groups: nextGroups };
+      });
+      return;
+    }
+
+    if (groupWire.type === "GROUP_MESSAGE") {
+      const stateNow = useChatStore.getState();
+      const groupChat = stateNow.chats.find(
+        (c) => c.id === groupWire.groupId && c.kind === "group",
+      );
+      if (!groupChat) return;
+
+      const existingMsgs = stateNow.messagesMap[groupChat.id] || [];
+      if (existingMsgs.some((m) => m.id === packet.id)) return;
+
+      const senderContact = stateNow.chats.find(
+        (c) =>
+          c.kind === "direct" &&
+          c.recipientPubKey.toLowerCase() === packet.senderEncryptionPubKey.toLowerCase(),
+      );
+      const resolvedSenderAlias =
+        groupWire.senderAlias ||
+        senderContact?.alias ||
+        formatShortKeyHash(packet.senderEncryptionPubKey);
+
+      const ts = packet.envelope.timestamp || Date.now();
+      const incomingMsg: ChatMessage = {
+        id: packet.id,
+        chatId: groupChat.id,
+        senderPubKey: packet.senderEncryptionPubKey,
+        senderAlias: resolvedSenderAlias,
+        content: groupWire.body,
+        type: "text",
+        status: "delivered",
+        timestamp: ts,
+        outgoing: false,
+      };
+      const isActive = stateNow.activeChatId === groupChat.id;
+      const updatedGroupChat: ChatSummary = {
+        ...groupChat,
+        updatedAt: Math.max(groupChat.updatedAt, ts),
+        unreadCount: isActive ? 0 : (groupChat.unreadCount || 0) + 1,
+      };
+
+      useChatStore.setState((prev) => ({
+        chats: prev.chats.map((c) => (c.id === groupChat.id ? updatedGroupChat : c)),
+        messagesMap: {
+          ...prev.messagesMap,
+          [groupChat.id]: [...(prev.messagesMap[groupChat.id] || []), incomingMsg],
+        },
+      }));
+      await sqliteStore.saveMessage(incomingMsg as any);
+      await sqliteStore.saveChat(updatedGroupChat);
+      return;
+    }
   }
 
   const state = useChatStore.getState();
@@ -1047,6 +1341,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   chats: [],
   messagesMap: {},
   pendingRequests: [],
+  groups: [],
+  pendingGroupInvites: [],
   isRelayConnected: false,
   relayStatus: "disconnected",
   transportError: null,
@@ -1190,9 +1486,261 @@ export const useChatStore = create<ChatState>((set, get) => ({
     persistPendingRequests(remaining);
     set({ pendingRequests: remaining });
   },
+  createGroup: async (groupName, members) => {
+    const trimmedName = groupName.trim();
+    if (!trimmedName) {
+      throw new Error("Group name is required.");
+    }
+    if (!members.length) {
+      throw new Error("Add at least one member public key.");
+    }
+    const { identity } = useVaultStore.getState();
+    const ownEncPubKey = identity ? encodeBytes(identity.encryptionPublicKey) : "";
+    const groupId = generateGroupId();
+    const now = Date.now();
+
+    const normalizedMembers: GroupMember[] = members.map((m) => ({
+      encryptionPubKey: m.encryptionPubKey.trim(),
+      signingPubKey: m.signingPubKey?.trim(),
+      alias: m.alias?.trim() || undefined,
+      addedAt: now,
+    }));
+
+    const newGroup: GroupMetadata = {
+      groupId,
+      groupName: trimmedName,
+      creatorPubKey: ownEncPubKey,
+      members: normalizedMembers,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const groupChat: ChatSummary = {
+      id: groupId,
+      recipientPubKey: groupId,
+      alias: trimmedName,
+      unreadCount: 0,
+      updatedAt: now,
+      kind: "group",
+      pinned: false,
+    };
+
+    await initVaultSqlite();
+    await sqliteStore.saveChat(groupChat);
+    await sqliteStore.flushPendingPersist();
+
+    set((state) => {
+      const nextGroups = [newGroup, ...state.groups.filter((g) => g.groupId !== groupId)];
+      persistGroups(nextGroups);
+      return {
+        groups: nextGroups,
+        chats: [groupChat, ...state.chats.filter((c) => c.id !== groupId)],
+        messagesMap: {
+          ...state.messagesMap,
+          [groupId]: state.messagesMap[groupId] || [],
+        },
+        error: null,
+      };
+    });
+
+    // Fan out encrypted GROUP_INVITE to every added member
+    const memberPubKeys = normalizedMembers.map((m) => m.encryptionPubKey);
+    const memberSigningPubKeys: Record<string, string> = {};
+    for (const m of normalizedMembers) {
+      if (m.signingPubKey) {
+        memberSigningPubKeys[m.encryptionPubKey] = m.signingPubKey;
+      }
+    }
+    const inviteWire = encodeGroupWirePayload({
+      type: "GROUP_INVITE",
+      groupId,
+      groupName: trimmedName,
+      creatorPubKey: ownEncPubKey,
+      memberPubKeys,
+      ...(Object.keys(memberSigningPubKeys).length > 0 ? { memberSigningPubKeys } : {}),
+    });
+
+    for (const m of normalizedMembers) {
+      await sendPairwiseGroupEnvelope(
+        m.encryptionPubKey,
+        m.signingPubKey,
+        inviteWire,
+        generateMessageId(),
+        now,
+      ).catch(() => false);
+    }
+
+    return groupChat;
+  },
+  addGroupMembers: async (groupId, newMembers) => {
+    const existingGroup = get().groups.find((g) => g.groupId === groupId);
+    if (!existingGroup || !newMembers.length) return null;
+    const now = Date.now();
+    const existingSet = new Set(
+      existingGroup.members.map((m) => m.encryptionPubKey.toLowerCase()),
+    );
+    const added: GroupMember[] = [];
+    for (const m of newMembers) {
+      const key = m.encryptionPubKey.trim().toLowerCase();
+      if (!key || existingSet.has(key)) continue;
+      existingSet.add(key);
+      added.push({
+        encryptionPubKey: key,
+        signingPubKey: m.signingPubKey?.trim().toLowerCase(),
+        alias: m.alias?.trim() || undefined,
+        addedAt: now,
+      });
+    }
+    if (!added.length) return existingGroup;
+
+    const updatedGroup: GroupMetadata = {
+      ...existingGroup,
+      members: [...existingGroup.members, ...added],
+      updatedAt: now,
+    };
+
+    set((state) => {
+      const nextGroups = state.groups.map((g) =>
+        g.groupId === groupId ? updatedGroup : g,
+      );
+      persistGroups(nextGroups);
+      return { groups: nextGroups };
+    });
+
+    const memberPubKeys = updatedGroup.members.map((m) => m.encryptionPubKey);
+    const memberSigningPubKeys: Record<string, string> = {};
+    for (const m of updatedGroup.members) {
+      if (m.signingPubKey) {
+        memberSigningPubKeys[m.encryptionPubKey] = m.signingPubKey;
+      }
+    }
+    const inviteWire = encodeGroupWirePayload({
+      type: "GROUP_INVITE",
+      groupId: updatedGroup.groupId,
+      groupName: updatedGroup.groupName,
+      creatorPubKey: updatedGroup.creatorPubKey,
+      memberPubKeys,
+      ...(Object.keys(memberSigningPubKeys).length > 0 ? { memberSigningPubKeys } : {}),
+    });
+
+    for (const m of added) {
+      await sendPairwiseGroupEnvelope(
+        m.encryptionPubKey,
+        m.signingPubKey,
+        inviteWire,
+        generateMessageId(),
+        now,
+      ).catch(() => false);
+    }
+
+    return updatedGroup;
+  },
+  acceptGroupInvite: async (groupId) => {
+    const invite = get().pendingGroupInvites.find((inv) => inv.groupId === groupId);
+    if (!invite) return null;
+    const { identity } = useVaultStore.getState();
+    const ownEncPubKey = identity
+      ? encodeBytes(identity.encryptionPublicKey).toLowerCase()
+      : "";
+    const now = Date.now();
+
+    // Build member roster excluding self, ensuring inviter/creator is included
+    const keySet = new Set<string>();
+    const roster: GroupMember[] = [];
+    const candidates = [invite.creatorPubKey, invite.senderPubKey, ...invite.memberPubKeys];
+    for (const rawKey of candidates) {
+      const norm = (rawKey || "").trim().toLowerCase();
+      if (!norm || norm === ownEncPubKey || keySet.has(norm)) continue;
+      keySet.add(norm);
+      roster.push({
+        encryptionPubKey: norm,
+        signingPubKey:
+          norm === invite.senderPubKey.toLowerCase()
+            ? invite.senderSigningPubKey
+            : invite.memberSigningPubKeys?.[norm],
+        addedAt: now,
+      });
+    }
+
+    const joinedGroup: GroupMetadata = {
+      groupId: invite.groupId,
+      groupName: invite.groupName,
+      creatorPubKey: invite.creatorPubKey,
+      members: roster,
+      createdAt: invite.receivedAt,
+      updatedAt: now,
+    };
+
+    const groupChat: ChatSummary = {
+      id: invite.groupId,
+      recipientPubKey: invite.groupId,
+      alias: invite.groupName,
+      unreadCount: 0,
+      updatedAt: now,
+      kind: "group",
+      pinned: false,
+    };
+
+    await initVaultSqlite();
+    await sqliteStore.saveChat(groupChat);
+    await sqliteStore.flushPendingPersist();
+
+    const remainingInvites = get().pendingGroupInvites.filter(
+      (inv) => inv.groupId !== groupId,
+    );
+    persistGroupInvites(remainingInvites);
+
+    set((state) => {
+      const nextGroups = [
+        joinedGroup,
+        ...state.groups.filter((g) => g.groupId !== groupId),
+      ];
+      persistGroups(nextGroups);
+      return {
+        pendingGroupInvites: remainingInvites,
+        groups: nextGroups,
+        chats: [groupChat, ...state.chats.filter((c) => c.id !== groupId)],
+        messagesMap: {
+          ...state.messagesMap,
+          [groupId]: state.messagesMap[groupId] || [],
+        },
+      };
+    });
+
+    // Notify inviter that we accepted the group invite
+    if (ownEncPubKey && invite.senderPubKey) {
+      const acceptWire = encodeGroupWirePayload({
+        type: "GROUP_INVITE_ACCEPT",
+        groupId: invite.groupId,
+        memberPubKey: ownEncPubKey,
+      });
+      await sendPairwiseGroupEnvelope(
+        invite.senderPubKey,
+        invite.senderSigningPubKey,
+        acceptWire,
+        generateMessageId(),
+        now,
+      ).catch(() => false);
+    }
+
+    return groupChat;
+  },
+  declineGroupInvite: (groupId) => {
+    const remaining = get().pendingGroupInvites.filter(
+      (inv) => inv.groupId !== groupId,
+    );
+    persistGroupInvites(remaining);
+    set({ pendingGroupInvites: remaining });
+  },
   syncPendingRequestsFromStorage: () => {
     const stored = readPendingRequestsFromStorage();
-    set({ pendingRequests: stored });
+    const storedInvites = loadStoredGroupInvites();
+    const storedGroups = loadStoredGroups();
+    set({
+      pendingRequests: stored,
+      pendingGroupInvites: storedInvites,
+      ...(storedGroups.length > 0 ? { groups: storedGroups } : {}),
+    });
   },
   confirmPeerKeyChange: async (chatId) => {
     const chat = get().chats.find((c) => c.id === chatId);
@@ -1310,14 +1858,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
       }
 
-      set({
-        chats: hydratedChats,
-        messagesMap,
-        pendingRequests: mergedRequests,
-        notes,
-        searchQuery: "",
-        isLoading: false,
-        error: null,
+      set((prev) => {
+        const byId = new Map<string, ChatSummary>();
+        for (const c of hydratedChats) {
+          byId.set(c.id, c);
+        }
+        // Preserve any chats optimistically added while loadChats() was in flight
+        for (const existing of prev.chats) {
+          if (!byId.has(existing.id)) {
+            byId.set(existing.id, existing);
+          }
+        }
+        return {
+          chats: Array.from(byId.values()),
+          messagesMap: { ...prev.messagesMap, ...messagesMap },
+          pendingRequests: mergedRequests,
+          notes,
+          searchQuery: "",
+          isLoading: false,
+          error: null,
+        };
       });
     } catch (error) {
       set({
@@ -1354,11 +1914,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     };
 
     // Optimistic insert so contact appears immediately
-    set((state) => ({ chats: [...state.chats, newChat], error: null }));
+    set((state) => ({
+      chats: state.chats.some((c) => c.id === newChat.id)
+        ? state.chats
+        : [...state.chats, newChat],
+      error: null,
+    }));
 
     try {
       await initVaultSqlite();
       await sqliteStore.saveChat(newChat);
+      await sqliteStore.flushPendingPersist();
       return newChat;
     } catch (error) {
       set((state) => ({
@@ -1596,6 +2162,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
           sendChainKey?.fill(0);
           receiveChainKey?.fill(0);
           nextSendChainKey?.fill(0);
+        }
+      } else if (chat.kind === "group" && identity) {
+        const group = get().groups.find((g) => g.groupId === chat.id);
+        const ownAlias = formatShortKeyHash(encodeBytes(identity.encryptionPublicKey));
+        if (group && group.members.length > 0) {
+          const wireContent = encodeGroupWirePayload({
+            type: "GROUP_MESSAGE",
+            groupId: chat.id,
+            body: message.content,
+            ...(ownAlias ? { senderAlias: ownAlias } : {}),
+          });
+          let anySent = false;
+          for (const member of group.members) {
+            const ok = await sendPairwiseGroupEnvelope(
+              member.encryptionPubKey,
+              member.signingPubKey,
+              wireContent,
+              `${messageId}:${member.encryptionPubKey.slice(0, 8)}`,
+              timestamp,
+            ).catch(() => false);
+            if (ok) anySent = true;
+          }
+          status = anySent ? "relayAccepted" : "queued";
         }
       } else {
         recipientPubKeyBytes?.fill(0);

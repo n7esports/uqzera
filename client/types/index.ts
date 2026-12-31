@@ -93,7 +93,7 @@ export interface DeviceSession {
 }
 
 // Core chat types for the new session-based system
-export type ChatKind = "direct" | "system" | "notes";
+export type ChatKind = "direct" | "system" | "notes" | "group";
 
 export type MessageStatus =
   | "queued"
@@ -127,6 +127,33 @@ export interface ChatSummary {
   draftText?: string;
 }
 
+export interface GroupMember {
+  encryptionPubKey: string;
+  signingPubKey?: string;
+  alias?: string;
+  addedAt: number;
+}
+
+export interface GroupMetadata {
+  groupId: string;
+  groupName: string;
+  creatorPubKey: string;
+  members: GroupMember[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PendingGroupInvite {
+  groupId: string;
+  groupName: string;
+  creatorPubKey: string;
+  senderPubKey: string;
+  senderSigningPubKey?: string;
+  memberPubKeys: string[];
+  memberSigningPubKeys?: Record<string, string>;
+  receivedAt: number;
+}
+
 export interface MessageReplyRef {
   id: string;
   alias: string;
@@ -150,6 +177,7 @@ export interface ChatMessage {
   id: string;
   chatId: string;
   senderPubKey: string;
+  senderAlias?: string;
   content: string;
   type: InnerPayload["type"];
   status: MessageStatus;

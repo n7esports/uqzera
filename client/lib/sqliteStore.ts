@@ -551,7 +551,7 @@ export interface StoredChat {
   alias: string;
   unreadCount: number;
   updatedAt: number;
-  kind: 'direct' | 'system' | 'notes';
+  kind: 'direct' | 'system' | 'notes' | 'group';
   pinned: boolean;
   favorite?: boolean;
   mutedUntil?: number;
