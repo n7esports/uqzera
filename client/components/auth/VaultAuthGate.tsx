@@ -602,11 +602,10 @@ export function VaultAuthGate({
                   type="text"
                   name="username"
                   autoComplete="username"
-                  value="uqzera-vault"
+                  value={alias.trim() || "uqzera-vault"}
                   readOnly
                   tabIndex={-1}
-                  className="sr-only"
-                  aria-hidden="true"
+                  className="hidden"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <button
